@@ -33,9 +33,10 @@ pub fn missing_key_gap(message: &str) -> String {
     )
 }
 
-/// A stretch the engine or provider could not transcribe.
+/// A stretch the engine or provider could not transcribe. Each line break
+/// in `reason` (`\r\n`, `\n` or `\r`) becomes one space.
 pub fn gap_line(start_ms: u64, end_ms: u64, reason: &str) -> String {
-    let reason = reason.replace(['\n', '\r'], " ");
+    let reason = reason.replace("\r\n", " ").replace(['\n', '\r'], " ");
     let reason = reason.trim().trim_end_matches('.');
     format!("{start_ms} ms: {reason} (until {end_ms} ms).")
 }
@@ -102,6 +103,95 @@ mod tests {
             gap_line(1000, 2500, "Engine failed.\nagain"),
             "1000 ms: Engine failed. again (until 2500 ms)."
         );
+    }
+
+    #[test]
+    fn gap_lines_with_windows_line_breaks_and_trailing_dots() {
+        // A Windows line break is one break: one space, not two.
+        assert_eq!(
+            gap_line(1000, 2500, "Engine failed.\r\nagain"),
+            "1000 ms: Engine failed. again (until 2500 ms)."
+        );
+        assert_eq!(
+            gap_line(0, 10, "a\r\n\r\nb\rc\nd"),
+            "0 ms: a  b c d (until 10 ms)."
+        );
+        // Every trailing dot goes, so the line ends in exactly one.
+        for reason in [
+            "Timed out",
+            "Timed out.",
+            "Timed out...",
+            "Timed out...\r\n",
+            "  Timed out.. \n",
+        ] {
+            assert_eq!(
+                gap_line(0, 3000, reason),
+                "0 ms: Timed out (until 3000 ms).",
+                "{reason:?}"
+            );
+        }
+        // Dots inside the reason stay.
+        assert_eq!(
+            gap_line(5, 6, "v1.2 failed."),
+            "5 ms: v1.2 failed (until 6 ms)."
+        );
+        // Nothing but dots and breaks leaves an empty reason, still one line.
+        assert_eq!(gap_line(0, 1, "...\r\n"), "0 ms:  (until 1 ms).");
+    }
+
+    #[test]
+    fn missing_key_gaps_end_in_one_retry_hint() {
+        let want = "0 ms: Groq needs an API key. Add it in Settings. No transcript was made; the recorded audio is unchanged. Fix it in Settings, then Retry.";
+        for message in [
+            "Groq needs an API key. Add it in Settings",
+            "Groq needs an API key. Add it in Settings.",
+            "Groq needs an API key. Add it in Settings,",
+            "Groq needs an API key. Add it in Settings, then Retry.",
+            "Groq needs an API key. Add it in Settings then Retry.",
+            "Groq needs an API key. Add it in Settings, then Retry.\r\n",
+            "  Groq needs an API key. Add it in Settings,  then Retry. ",
+        ] {
+            let gap = missing_key_gap(message);
+            assert_eq!(gap, want, "{message:?}");
+            assert_eq!(gap.matches(RETRY_HINT).count(), 1, "{message:?}");
+            assert!(needs_retry(&[gap]));
+        }
+    }
+
+    #[test]
+    fn a_segment_ending_before_it_starts_ends_where_it_starts() {
+        let values = segment_values(
+            vec![
+                (700, 300, "backwards".into()),
+                (900, 0, "to zero".into()),
+                (400, 400, "empty span".into()),
+            ],
+            1000,
+        );
+        assert_eq!(
+            values,
+            vec![
+                json!({"startMs":700,"endMs":700,"text":"backwards"}),
+                json!({"startMs":900,"endMs":900,"text":"to zero"}),
+                json!({"startMs":400,"endMs":400,"text":"empty span"}),
+            ]
+        );
+        // Unknown duration: still never ends before it starts.
+        assert_eq!(
+            segment_values(vec![(50, 10, "x".into())], 0),
+            vec![json!({"startMs":50,"endMs":50,"text":"x"})]
+        );
+        // Backwards and past the end: dropped like any segment starting there.
+        assert!(segment_values(vec![(1000, 200, "late".into())], 1000).is_empty());
+        for (start, end) in [(0u64, 0u64), (3, 1), (999, 0), (10, 999_999)] {
+            for value in segment_values(vec![(start, end, "t".into())], 1000) {
+                let (s, e) = (
+                    value["startMs"].as_u64().unwrap(),
+                    value["endMs"].as_u64().unwrap(),
+                );
+                assert!(s <= e && e <= 1000, "{start}..{end} gave {value}");
+            }
+        }
     }
 
     #[test]
