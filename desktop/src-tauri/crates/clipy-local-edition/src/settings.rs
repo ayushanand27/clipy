@@ -28,6 +28,9 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// Every platform, for code and tests that go through all of them.
+    pub const ALL: [Platform; 3] = [Platform::Mac, Platform::Windows, Platform::Other];
+
     pub const fn current() -> Self {
         if cfg!(target_os = "macos") {
             Platform::Mac
@@ -118,6 +121,19 @@ pub enum TranscriptionKind {
 }
 
 impl TranscriptionKind {
+    /// Every kind, in the order the enum declares them.
+    pub const ALL: [TranscriptionKind; 9] = [
+        TranscriptionKind::Apple,
+        TranscriptionKind::Local,
+        TranscriptionKind::OpenAi,
+        TranscriptionKind::Groq,
+        TranscriptionKind::Deepgram,
+        TranscriptionKind::AssemblyAi,
+        TranscriptionKind::ElevenLabs,
+        TranscriptionKind::Gemini,
+        TranscriptionKind::None,
+    ];
+
     pub const PROVIDERS: [TranscriptionKind; 6] = [
         TranscriptionKind::OpenAi,
         TranscriptionKind::Groq,
@@ -959,6 +975,135 @@ mod tests {
 
     fn windows() -> StoredSettings {
         StoredSettings::defaults(Platform::Windows)
+    }
+
+    /// Fails to compile when a variant is added, so `ALL` is updated with it.
+    #[test]
+    fn the_all_lists_hold_every_variant() {
+        fn platform_index(p: Platform) -> usize {
+            match p {
+                Platform::Mac => 0,
+                Platform::Windows => 1,
+                Platform::Other => 2,
+            }
+        }
+        fn kind_index(k: TranscriptionKind) -> usize {
+            match k {
+                TranscriptionKind::Apple => 0,
+                TranscriptionKind::Local => 1,
+                TranscriptionKind::OpenAi => 2,
+                TranscriptionKind::Groq => 3,
+                TranscriptionKind::Deepgram => 4,
+                TranscriptionKind::AssemblyAi => 5,
+                TranscriptionKind::ElevenLabs => 6,
+                TranscriptionKind::Gemini => 7,
+                TranscriptionKind::None => 8,
+            }
+        }
+        for (i, p) in Platform::ALL.into_iter().enumerate() {
+            assert_eq!(platform_index(p), i);
+        }
+        for (i, k) in TranscriptionKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind_index(k), i);
+        }
+    }
+
+    /// Every stored transcription a kind can have once normalized: each
+    /// local model for `Local`, with and without a model name for a
+    /// provider, the bare kind otherwise.
+    fn transcriptions_of(kind: TranscriptionKind) -> Vec<StoredTranscription> {
+        let bare = StoredTranscription {
+            kind,
+            local_model: None,
+            model: None,
+        };
+        if kind == TranscriptionKind::Local {
+            LocalModelId::ALL
+                .into_iter()
+                .map(|m| StoredTranscription {
+                    local_model: Some(m),
+                    ..bare.clone()
+                })
+                .collect()
+        } else if kind.is_provider() {
+            vec![
+                bare.clone(),
+                StoredTranscription {
+                    model: Some("some-model-v2".into()),
+                    ..bare
+                },
+            ]
+        } else {
+            vec![bare]
+        }
+    }
+
+    /// Model sections to pair with each transcription: rules only and one provider.
+    fn models() -> [StoredModel; 2] {
+        [
+            StoredModel::rules_only(),
+            StoredModel {
+                preset: ModelPreset::OpenRouter,
+                model: Some("vendor/model".into()),
+                base_url: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn settings_round_trip_for_every_allowed_kind() {
+        for platform in Platform::ALL {
+            let allowed: Vec<_> = TranscriptionKind::ALL
+                .into_iter()
+                .filter(|k| k.allowed_on(platform))
+                .collect();
+            assert!(!allowed.is_empty(), "{platform:?}");
+            for kind in allowed {
+                for transcription in transcriptions_of(kind) {
+                    for model in models() {
+                        let s = StoredSettings {
+                            model,
+                            transcription: transcription.clone(),
+                        };
+                        let back = StoredSettings::from_value(Some(&s.to_value()), platform);
+                        assert_eq!(back, s, "{platform:?} {kind:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_the_platform_cannot_run_reads_back_as_its_default() {
+        for platform in Platform::ALL {
+            let refused: Vec<_> = TranscriptionKind::ALL
+                .into_iter()
+                .filter(|k| !k.allowed_on(platform))
+                .collect();
+            match platform {
+                Platform::Mac => assert_eq!(refused.len(), TranscriptionKind::ALL.len() - 1),
+                Platform::Windows => assert_eq!(refused, vec![TranscriptionKind::Apple]),
+                Platform::Other => assert!(refused.is_empty()),
+            }
+            for kind in refused {
+                for transcription in transcriptions_of(kind) {
+                    for model in models() {
+                        let s = StoredSettings {
+                            model: model.clone(),
+                            transcription: transcription.clone(),
+                        };
+                        let back = StoredSettings::from_value(Some(&s.to_value()), platform);
+                        assert_eq!(
+                            back.transcription,
+                            StoredTranscription::default_for(platform),
+                            "{platform:?} {kind:?}"
+                        );
+                        // The model section is read on its own and is kept.
+                        assert_eq!(back.model, model, "{platform:?} {kind:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
