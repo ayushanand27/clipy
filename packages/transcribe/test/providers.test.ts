@@ -109,6 +109,16 @@ describe("openai-compatible", () => {
     await expectSafeError(transcribeOpenAICompatible(await audioInput(1), { baseUrl: server.url, apiKey: KEY, model: "m" }), "openai-compatible", 401);
   });
 
+  it("says to check the base URL and model name on HTTP 404, without the key or the body", async () => {
+    server = await fakeServer((_req, res) => json(res, { error: { message: `model not found ${KEY} ${SECRET_TEXT}` } }, 404));
+    const p = transcribeOpenAICompatible(await audioInput(1), { baseUrl: server.url, apiKey: KEY, model: "no-such-model" });
+    await expectSafeError(p, "openai-compatible", 404);
+    const err = await p.catch((e: Error) => e);
+    expect((err as Error).message).toBe(
+      "openai-compatible transcription failed (HTTP 404): the endpoint or model was not found, check the base URL and model name",
+    );
+  });
+
   it("works end to end through transcribe() from a media file", async () => {
     server = await fakeServer((_req, res) => json(res, { language: "en", segments: [{ start: 0, end: 1, text: "ok" }] }));
     const dir = tempDir();
@@ -341,6 +351,13 @@ describe("gemini", () => {
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { error: { message: SECRET_TEXT } }, 400));
     await expectSafeError(transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "gemini", 400);
+  });
+
+  it("says to check the base URL and model name on HTTP 404", async () => {
+    server = await fakeServer((_req, res) => json(res, { error: { message: SECRET_TEXT } }, 404));
+    const p = transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url, model: "gemini-typo" });
+    await expectSafeError(p, "gemini", 404);
+    expect(((await p.catch((e: Error) => e)) as Error).message).toMatch(/endpoint or model was not found, check the base URL and model name$/);
   });
 });
 
