@@ -7,7 +7,7 @@ import { transcribe } from "../src/index.js";
 import { transcribeAssemblyAI } from "../src/providers/assemblyai.js";
 import { transcribeDeepgram } from "../src/providers/deepgram.js";
 import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
-import { transcribeGemini } from "../src/providers/gemini.js";
+import { GeminiTranscript, transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, requestJson } from "../src/providers/http.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
@@ -341,6 +341,45 @@ describe("gemini", () => {
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { error: { message: SECRET_TEXT } }, 400));
     await expectSafeError(transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "gemini", 400);
+  });
+
+  describe("timestamps", () => {
+    /** The start time Gemini's answer parses to, or undefined when it is rejected. */
+    function startOf(value: unknown): number | undefined {
+      const r = GeminiTranscript.safeParse({ segments: [{ start: value, end: 0, text: "hi" }] });
+      return r.success ? r.data.segments[0].start : undefined;
+    }
+
+    it("reads a number as seconds", () => {
+      expect(startOf(12)).toBe(12);
+      expect(startOf(0)).toBe(0);
+      expect(startOf(4.25)).toBe(4.25);
+    });
+
+    it("reads plain seconds, a trailing s and surrounding spaces", () => {
+      expect(startOf("12")).toBe(12);
+      expect(startOf("12.5s")).toBe(12.5);
+      expect(startOf(" 3 ")).toBe(3);
+    });
+
+    it("reads MM:SS and HH:MM:SS", () => {
+      expect(startOf("1:02.5")).toBe(62.5);
+      expect(startOf("01:00:00")).toBe(3600);
+      expect(startOf("1:01:01.5")).toBe(3661.5);
+    });
+
+    it("rejects text", () => {
+      expect(startOf("abc")).toBeUndefined();
+    });
+
+    it("rejects more than three parts", () => {
+      expect(startOf("1:2:3:4")).toBeUndefined();
+    });
+
+    it("rejects a negative time", () => {
+      expect(startOf(-1)).toBeUndefined();
+      expect(startOf("-1")).toBeUndefined();
+    });
   });
 });
 
