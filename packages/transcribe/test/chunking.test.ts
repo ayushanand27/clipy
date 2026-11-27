@@ -221,4 +221,36 @@ describe("grouping", () => {
       { start: 6, end: 7, text: "after pause" },
     ]);
   });
+
+  describe("sentence ends", () => {
+    /** Two words, the first ending at 3.2 s, so a sentence end there breaks. */
+    const twoWords = (first: string) =>
+      groupWordsIntoSegments([
+        { start: 0, end: 3.2, text: first },
+        { start: 3.3, end: 3.6, text: "next" },
+      ]).map((s) => s.text);
+
+    it("still breaks after a plain full stop", () => {
+      expect(twoWords("done.")).toEqual(["done.", "next"]);
+    });
+
+    it("breaks after an ellipsis", () => {
+      expect(twoWords("wait…")).toEqual(["wait…", "next"]);
+    });
+
+    it("breaks after a full stop inside a curly quote", () => {
+      expect(twoWords("done.”")).toEqual(["done.”", "next"]);
+      expect(twoWords("done.’")).toEqual(["done.’", "next"]);
+    });
+
+    it("breaks after CJK closing brackets", () => {
+      expect(twoWords("「終わり。」")).toEqual(["「終わり。」", "next"]);
+      expect(twoWords("『終わり！』")).toEqual(["『終わり！』", "next"]);
+      expect(twoWords("（終わり？）")).toEqual(["（終わり？）", "next"]);
+    });
+
+    it("does not break on a closing quote with no sentence end before it", () => {
+      expect(twoWords("done”")).toEqual(["done” next"]);
+    });
+  });
 });
