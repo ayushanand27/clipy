@@ -102,6 +102,9 @@ function readStored(path: string): StoredFile {
     if (code === "ENOENT") return {};
     throw new ConfigError(`Cannot read the config file ${path} (${code ?? "unknown error"}).`);
   }
+  // Windows Notepad can save UTF-8 with a byte order mark, which JSON.parse rejects. Drop it before
+  // parsing, so error positions count from the first real character.
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
   if (!text.trim()) return {};
 
   let raw: unknown;
