@@ -8,11 +8,12 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ffmpegPath } from "../src/audio.js";
 import { defaultModelDir, downloadModel, modelStatus, transcribe, type TranscribeResult } from "../src/index.js";
 import { LOCAL_CHUNKING } from "../src/local.js";
-import { hasCommand, tempDir } from "./helpers.js";
+import { ff, hasCommand, hasFfmpeg, tempDir } from "./helpers.js";
 
-const enabled = process.env.CLIPY_TEST_MODELS === "1" && hasCommand("espeak-ng");
+const enabled = process.env.CLIPY_TEST_MODELS === "1" && hasFfmpeg && hasCommand("espeak-ng");
 const modelDir = process.env.CLIPY_TEST_MODEL_DIR || defaultModelDir();
 const dir = tempDir();
 
@@ -20,10 +21,6 @@ const SENTENCE = "The quick brown fox jumps over the lazy dog. Please open the s
 
 function speak(text: string, out: string, voice = "en-us") {
   execFileSync("espeak-ng", ["-v", voice, "-s", "150", "-w", out, text]);
-}
-
-function ff(args: string[]) {
-  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args]);
 }
 
 function words(r: TranscribeResult): string {
@@ -144,7 +141,7 @@ function engineResolvable(): boolean {
 }
 
 const quietEnabled =
-  modelStatus("english-fast", modelDir).installed && engineResolvable() && (hasCommand("espeak-ng") || process.platform === "darwin");
+  hasFfmpeg && modelStatus("english-fast", modelDir).installed && engineResolvable() && (hasCommand("espeak-ng") || process.platform === "darwin");
 
 describe.runIf(quietEnabled)("quiet speech with the installed english-fast model", () => {
   it("transcribes speech peaking near -31 dBFS across pieces, and reports only the silent pieces as gaps", async () => {
@@ -153,7 +150,7 @@ describe.runIf(quietEnabled)("quiet speech with the installed english-fast model
     else execFileSync("say", ["-o", raw, "--data-format=LEI16@22050", SENTENCE]);
     const quiet = join(dir, "quiet.wav");
     // Lower the speech until it peaks at -31 dBFS.
-    const probe = spawnSync("ffmpeg", ["-hide_banner", "-i", raw, "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" });
+    const probe = spawnSync(ffmpegPath(), ["-hide_banner", "-i", raw, "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" });
     const peak = Number(/max_volume:\s*(-?[0-9.]+) dB/.exec(probe.stderr)?.[1] ?? 0);
     ff(["-i", raw, "-af", `volume=${(-31 - peak).toFixed(1)}dB`, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", quiet]);
     // speech, 400 s of silence, speech: four pieces, the two middle ones silent.

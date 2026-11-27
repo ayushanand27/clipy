@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { readWavInfo, wavFromPcm } from "../src/audio.js";
+import { ffmpegPath, readWavInfo, wavFromPcm } from "../src/audio.js";
 import type { SilenceSpan } from "../src/chunking.js";
 import type { AudioInput } from "../src/providers/common.js";
 
@@ -82,11 +82,24 @@ export function wavSeconds(buf: Buffer): number {
   return buf.readUInt32LE(40) / 32000;
 }
 
-export function hasCommand(cmd: string): boolean {
+/** True when `cmd args` runs and exits 0. */
+export function hasCommand(cmd: string, args = ["--version"]): boolean {
   try {
-    execFileSync(cmd, ["--version"], { stdio: "ignore" });
+    execFileSync(cmd, args, { stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * True when the ffmpeg the package uses (`CLIPY_FFMPEG`, else the one on
+ * PATH) runs. Tests that need it are skipped without it. ffmpeg takes
+ * `-version`: `ffmpeg --version` exits 8 even when it is installed.
+ */
+export const hasFfmpeg = hasCommand(ffmpegPath(), ["-version"]);
+
+/** Build a fixture with the same ffmpeg the package uses. */
+export function ff(args: string[]): void {
+  execFileSync(ffmpegPath(), ["-hide_banner", "-loglevel", "error", "-y", ...args]);
 }
