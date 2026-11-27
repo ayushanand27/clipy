@@ -86,7 +86,9 @@ interface EdgeEvent {
  * Button, key and annotation events thinned to `budget` without changing
  * what the gesture rules see: every Control and annotation event, and every
  * non-modifier key press during a Control hold (it makes a chord), are kept;
- * other key presses and clicks are dropped only as whole down/up pairs.
+ * other key presses and clicks are dropped only as whole down/up pairs. When
+ * those kept events alone pass the budget, chord presses are thinned first,
+ * so every Control and annotation event stays whenever they alone fit.
  */
 function thinEdges<T>(events: readonly T[], edges: number[], budget: number): number[] {
   if (edges.length <= budget) return edges;
@@ -94,6 +96,7 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
   const time = (i: number) => (typeof at(i).time_ms === "number" ? (at(i).time_ms as number) : 0);
   const ordered = [...edges].sort((a, b) => time(a) - time(b) || a - b);
   const kept: number[] = [];
+  const chords: number[] = [];
   const units: number[][] = [];
   const openKeys = new Map<unknown, number[]>();
   const openButtons = new Map<unknown, number[]>();
@@ -108,6 +111,7 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
       held = e.kind === "key_down" ? held + 1 : 0;
     } else if (e.kind === "key_down" && held > 0 && typeof code === "number" && !isModifierKeycode(code)) {
       kept.push(i);
+      chords.push(i);
     } else if (e.kind === "key_down" || e.kind === "down") {
       const open = e.kind === "key_down" ? openKeys : openButtons;
       const id = e.kind === "key_down" ? code : e.button;
@@ -124,7 +128,12 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
       else units.push([i]);
     }
   }
-  if (kept.length >= budget) return evenly(kept, budget);
+  if (kept.length >= budget) {
+    const isChord = new Set(chords);
+    const pinned = kept.filter((i) => !isChord.has(i));
+    if (pinned.length > budget) return evenly(kept, budget);
+    return [...pinned, ...evenly(chords, budget - pinned.length)];
+  }
   const room = budget - kept.length;
   const size = (list: number[][]) => list.reduce((n, u) => n + u.length, 0);
   let count = Math.min(units.length, room);
