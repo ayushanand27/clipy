@@ -38,10 +38,33 @@ export interface StoredModel {
  */
 export type StoredTranscription =
   | { kind: "none" }
-  | { kind: "local"; model?: LocalTranscriptionModel }
-  | { kind: "openai" | "groq"; apiKey: string; model?: string }
-  | { kind: "openai-compatible"; baseUrl: string; apiKey?: string; model: string }
-  | { kind: (typeof KEYED_TRANSCRIPTION_KINDS)[number]; apiKey: string; model?: string };
+  | { kind: "local"; model?: LocalTranscriptionModel; language?: string }
+  | { kind: "openai" | "groq"; apiKey: string; model?: string; language?: string }
+  | { kind: "openai-compatible"; baseUrl: string; apiKey?: string; model: string; language?: string }
+  | { kind: (typeof KEYED_TRANSCRIPTION_KINDS)[number]; apiKey: string; model?: string; language?: string };
+
+/**
+ * ISO 639-1 codes, the values `transcription.language` and
+ * `CLIPY_TRANSCRIBE_LANGUAGE` accept. Absent: every engine detects the
+ * language itself, as before the setting existed.
+ */
+export const LANGUAGE_CODES: ReadonlySet<string> = new Set(
+  (
+    "aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu " +
+    "fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km " +
+    "kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om " +
+    "or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr " +
+    "ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu"
+  ).split(" "),
+);
+
+export const LANGUAGE_MESSAGE = "must be a two-letter ISO 639-1 language code, such as en or ja";
+
+/** A language code as typed, trimmed and lower-cased, or null when it is not an ISO 639-1 code. */
+export function normalizeLanguage(value: string): string | null {
+  const code = value.trim().toLowerCase();
+  return LANGUAGE_CODES.has(code) ? code : null;
+}
 
 /**
  * The settings file (`config.json`, mode 0600). Every field is optional; a
@@ -91,12 +114,17 @@ const storedModelSchema = z.strictObject({
   baseUrl: httpUrl.optional(),
 });
 
+const language = z
+  .string({ error: LANGUAGE_MESSAGE })
+  .refine((v) => normalizeLanguage(v) !== null, LANGUAGE_MESSAGE)
+  .transform((v) => normalizeLanguage(v) as string);
+
 const storedTranscriptionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("none") }),
-  z.strictObject({ kind: z.literal("local"), model: z.enum(LOCAL_TRANSCRIPTION_MODELS).optional() }),
-  z.strictObject({ kind: z.enum(["openai", "groq"]), apiKey: nonEmpty, model: nonEmpty.optional() }),
-  z.strictObject({ kind: z.literal("openai-compatible"), baseUrl: httpUrl, apiKey: nonEmpty.optional(), model: nonEmpty }),
-  z.strictObject({ kind: z.enum(KEYED_TRANSCRIPTION_KINDS), apiKey: nonEmpty, model: nonEmpty.optional() }),
+  z.strictObject({ kind: z.literal("local"), model: z.enum(LOCAL_TRANSCRIPTION_MODELS).optional(), language: language.optional() }),
+  z.strictObject({ kind: z.enum(["openai", "groq"]), apiKey: nonEmpty, model: nonEmpty.optional(), language: language.optional() }),
+  z.strictObject({ kind: z.literal("openai-compatible"), baseUrl: httpUrl, apiKey: nonEmpty.optional(), model: nonEmpty, language: language.optional() }),
+  z.strictObject({ kind: z.enum(KEYED_TRANSCRIPTION_KINDS), apiKey: nonEmpty, model: nonEmpty.optional(), language: language.optional() }),
 ]);
 
 export const storedConfigSchema = z.looseObject({

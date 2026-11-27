@@ -24,6 +24,8 @@ export interface OpenAICompatibleConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** ISO 639-1; absent, the model detects the language. */
+  language?: string;
 }
 
 export async function transcribeOpenAICompatible(
@@ -40,6 +42,7 @@ export async function transcribeOpenAICompatible(
     form.append("model", config.model);
     form.append("response_format", "verbose_json");
     form.append("timestamp_granularities[]", "segment");
+    if (config.language) form.append("language", config.language);
     const headers: Record<string, string> = {};
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
     const raw = await requestJson(provider, url, { method: "POST", headers, body: form }, input.signal);
@@ -47,7 +50,7 @@ export async function transcribeOpenAICompatible(
     if (!parsed.success) throw new ProviderError(provider, 200, "unexpected answer shape");
     const segs = parsed.data.segments;
     return {
-      language: parsed.data.language,
+      language: parsed.data.language ?? config.language,
       segments:
         segs && segs.length > 0
           ? segs.map((s) => ({ start: s.start, end: s.end, text: s.text }))

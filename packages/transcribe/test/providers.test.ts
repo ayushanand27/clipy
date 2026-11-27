@@ -1132,3 +1132,83 @@ describe("revai", () => {
     expect(server.requests).toHaveLength(1);
   });
 });
+
+describe("spoken language setting", () => {
+  it("openai-compatible: sends the language form field only when set", async () => {
+    server = await fakeServer((_req, res) => json(res, { text: "x" }));
+    await transcribeOpenAICompatible(await audioInput(1), { baseUrl: server.url, apiKey: KEY, model: "m" });
+    await transcribeOpenAICompatible(await audioInput(1), { baseUrl: server.url, apiKey: KEY, model: "m", language: "ja" });
+    const [without, withLang] = await Promise.all(server.requests.map(formData));
+    expect(without.has("language")).toBe(false);
+    expect(withLang.get("language")).toBe("ja");
+  });
+
+  it("deepgram: sends language instead of detect_language when set", async () => {
+    server = await fakeServer((_req, res) => json(res, { results: { utterances: [{ start: 0, end: 1, transcript: "x" }] } }));
+    await transcribeDeepgram(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    const r = await transcribeDeepgram(await audioInput(1), { apiKey: KEY, baseUrl: server.url, language: "de" });
+    const [without, withLang] = server.requests.map((q) => new URL(q.url, "http://x").searchParams);
+    expect(without.get("detect_language")).toBe("true");
+    expect(without.has("language")).toBe(false);
+    expect(withLang.get("language")).toBe("de");
+    expect(withLang.has("detect_language")).toBe(false);
+    // No detected_language comes back when the language is given: report the one asked for.
+    expect(r.language).toBe("de");
+  });
+
+  it("assemblyai: sends language_code instead of language_detection when set", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/upload") return json(res, { upload_url: "u" });
+      json(res, { id: "t", status: "completed", words: [] });
+    });
+    await transcribeAssemblyAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    const r = await transcribeAssemblyAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, language: "es" }, { pollIntervalMs: 5 });
+    const creates = server.requests.filter((q) => q.url === "/v2/transcript").map((q) => JSON.parse(q.body.toString()));
+    expect(creates[0]).toEqual({ audio_url: "u", language_detection: true });
+    expect(creates[1]).toEqual({ audio_url: "u", language_code: "es" });
+    expect(r.language).toBe("es");
+  });
+
+  it("elevenlabs: sends language_code only when set", async () => {
+    server = await fakeServer((_req, res) => json(res, { words: [] }));
+    await transcribeElevenLabs(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    await transcribeElevenLabs(await audioInput(1), { apiKey: KEY, baseUrl: server.url, language: "fr" });
+    const [without, withLang] = await Promise.all(server.requests.map(formData));
+    expect(without.has("language_code")).toBe(false);
+    expect(withLang.get("language_code")).toBe("fr");
+  });
+
+  it("gemini: adds a line to the prompt only when set", async () => {
+    server = await fakeServer((_req, res) => json(res, { candidates: [{ content: { parts: [{ text: JSON.stringify({ segments: [] }) }] } }] }));
+    await transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    const r = await transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url, language: "hi" });
+    const [without, withLang] = server.requests.map((q) => JSON.parse(q.body.toString()).contents[0].parts[1].text as string);
+    expect(without).not.toMatch(/ISO 639-1 code "/);
+    expect(withLang.startsWith(without)).toBe(true);
+    expect(withLang.slice(without.length)).toBe(' The speech is in the language with ISO 639-1 code "hi"; transcribe it in that language.');
+    expect(r.language).toBe("hi");
+  });
+
+  it("revai: sends the language in the job options only when set", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url.endsWith("/transcript")) return json(res, { monologues: [] });
+      json(res, { id: "j", status: "transcribed" });
+    });
+    await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, model: "machine", language: "es" }, { pollIntervalMs: 5 });
+    const [without, withLang] = await Promise.all(server.requests.filter((q) => q.method === "POST").map(formData));
+    expect(without.has("options")).toBe(false);
+    expect(JSON.parse(withLang.get("options") as string)).toEqual({ transcriber: "machine", language: "es" });
+    // No language comes back on the job: report the one asked for.
+    expect(r.language).toBe("es");
+  });
+
+  it("passes the setting through transcribe()", async () => {
+    server = await fakeServer((_req, res) => json(res, { language: "ja", segments: [{ start: 0, end: 1, text: "はい" }] }));
+    const dir = tempDir();
+    const media = join(dir, "tone.wav");
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=2", media]);
+    await transcribe(media, { kind: "openai-compatible", baseUrl: server.url, apiKey: KEY, model: "m", language: "ja" });
+    expect((await formData(server.requests[0])).get("language")).toBe("ja");
+  });
+});
