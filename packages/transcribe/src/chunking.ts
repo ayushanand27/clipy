@@ -274,6 +274,24 @@ export interface TimedWord {
 const SENTENCE_END = /[.!?。！？]["')\]]*$/;
 
 /**
+ * Languages written without spaces between words, as ISO 639-1, 639-2 and
+ * 639-3 codes (ElevenLabs answers "jpn", AssemblyAI "ja", Deepgram "ja" or
+ * "zh-CN"): Japanese, Chinese (Mandarin, Cantonese), Thai, Lao, Burmese and
+ * Khmer.
+ */
+const NO_SPACE_LANGUAGES = new Set(["ja", "jpn", "zh", "zho", "chi", "cmn", "yue", "th", "tha", "lo", "lao", "my", "mya", "bur", "km", "khm"]);
+
+/**
+ * The `joiner` for groupWordsIntoSegments given the language a provider
+ * reported: nothing for languages written without spaces, a space otherwise
+ * and when the language is unknown.
+ */
+export function wordJoinerFor(language: string | null | undefined): string {
+  const base = (language ?? "").trim().toLowerCase().split(/[-_]/)[0];
+  return NO_SPACE_LANGUAGES.has(base) ? "" : " ";
+}
+
+/**
  * Group words into readable segments: break at a sentence end once a segment
  * has a few seconds in it, at a long pause, or once it runs too long.
  */
