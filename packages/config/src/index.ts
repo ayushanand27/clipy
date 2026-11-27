@@ -18,6 +18,10 @@
  * | `CLIPY_TRANSCRIBE_BASE_URL` | `transcription.baseUrl` (OpenAI-compatible only) |
  * | `CLIPY_LOCAL_CONFIG` | the file's path |
  *
+ * Unlike `CLIPY_MODEL_API_KEY`, a transcription key or hosted model name alone
+ * never picks a provider: with transcription local or off and `CLIPY_TRANSCRIBE`
+ * unset, it is an error that says to set `CLIPY_TRANSCRIBE`.
+ *
  * A key saved in the file is only ever sent to the endpoint it was saved for.
  * When an env var switches to another provider, the saved key and model are
  * dropped; when it only moves the base URL, the saved key is dropped and the
@@ -194,6 +198,9 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
       ? { kind: "openai-compatible", baseUrl: envBase, apiKey: draft.apiKey, model }
       : { kind: "openai-compatible", baseUrl: envBase, model: draft.model };
   }
+  if (!envKind && (draft.kind === "local" || draft.kind === "none")) {
+    checkNoHostedSettings(draft.kind, envKey, envModel, stored ? `config file: ${path}` : "the default");
+  }
   if (envKey) draft.apiKey = envKey;
   if (envModel) draft.model = envModel;
 
@@ -239,6 +246,30 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
         ? { kind: draft.kind, apiKey: draft.apiKey, model: draft.model }
         : { kind: draft.kind, apiKey: draft.apiKey };
     }
+  }
+}
+
+/**
+ * A transcription key, or a model that is not a local one, set while transcription is local or off and
+ * CLIPY_TRANSCRIBE is unset. Unlike the model side, this never picks a provider: that would start
+ * sending audio somewhere the user did not name. So it is an error, which never shows the key.
+ */
+function checkNoHostedSettings(kind: "local" | "none", envKey: string | undefined, envModel: string | undefined, source: string) {
+  const state = `transcription is ${kind === "none" ? "off" : "local"} (${source})`;
+  const hosted = TRANSCRIPTION_KINDS.filter((k) => k !== "none" && k !== "local").join(", ");
+  if (envKey) {
+    throw new ConfigError(`CLIPY_TRANSCRIBE_API_KEY is set, but ${state}. Set CLIPY_TRANSCRIBE to the provider it is for (${hosted}).`);
+  }
+  if (!envModel) return;
+  const localModel = (LOCAL_TRANSCRIPTION_MODELS as readonly string[]).includes(envModel);
+  if (kind === "none") {
+    const to = localModel ? "local" : `the provider it is for (${hosted})`;
+    throw new ConfigError(`CLIPY_TRANSCRIBE_MODEL is set, but ${state}. Set CLIPY_TRANSCRIBE to ${to}.`);
+  }
+  if (!localModel) {
+    throw new ConfigError(
+      `CLIPY_TRANSCRIBE_MODEL must be a local model (${LOCAL_TRANSCRIPTION_MODELS.join(", ")}) while ${state}. For a hosted model, set CLIPY_TRANSCRIBE to its provider (${hosted}).`,
+    );
   }
 }
 
