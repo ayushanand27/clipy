@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson, sleep } from "./http.js";
-import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
+import { groupWordsIntoSegments, toTimeline, wordJoinerFor } from "../chunking.js";
 import { speakerField, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com";
@@ -100,6 +100,8 @@ export async function transcribeAssemblyAI(
       ? job.utterances.map((u) => ({ start: u.start / 1000, end: u.end / 1000, text: u.text, ...speakerField(u.speaker, config.diarize) }))
       : groupWordsIntoSegments(
           (job.words ?? []).map((w) => ({ start: w.start / 1000, end: w.end / 1000, text: w.text, ...speakerField(w.speaker, config.diarize) })),
+          // Japanese and Chinese come back with no spaces in the text.
+          wordJoinerFor(job.language_code),
         );
   report(1);
   return {

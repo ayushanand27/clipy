@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
-import { groupWordsIntoSegments, toTimeline, type RelativeSegment } from "../chunking.js";
+import { groupWordsIntoSegments, toTimeline, wordJoinerFor, type RelativeSegment } from "../chunking.js";
 import { speakerField, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const DEEPGRAM_BASE_URL = "https://api.deepgram.com";
@@ -65,6 +65,7 @@ export async function transcribeDeepgram(
     const words = channel?.alternatives?.[0]?.words ?? [];
     segments = groupWordsIntoSegments(
       words.map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word, ...speakerField(w.speaker, config.diarize) })),
+      wordJoinerFor(channel?.detected_language),
     );
   }
   input.onProgress?.(1);
