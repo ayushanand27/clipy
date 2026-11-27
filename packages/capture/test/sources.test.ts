@@ -133,8 +133,25 @@ describe("parseSourceId", () => {
     expect(parseSourceId("window:27262979")).toEqual({ kind: "window", id: 27262979 });
   });
 
+  it("reads both prefixes in any case", () => {
+    for (const prefix of ["DISPLAY", "Display", "dIsPlAy"]) {
+      expect(parseSourceId(`${prefix}:1`)).toEqual({ kind: "display", index: 1 });
+    }
+    for (const prefix of ["WINDOW", "Window", "wInDoW"]) {
+      expect(parseSourceId(`${prefix}:0x1a`)).toEqual({ kind: "window", id: 0x1a });
+      expect(parseSourceId(`${prefix}:26`)).toEqual({ kind: "window", id: 26 });
+    }
+    expect(parseSourceId("window:0X1A")).toEqual({ kind: "window", id: 0x1a });
+    expect(parseSourceId("Window:0x1aBc")).toEqual({ kind: "window", id: 0x1abc });
+  });
+
   it("rejects anything else", () => {
     expect(() => parseSourceId("screen-1")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("display:")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("Display:0x1")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("window:")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("window:0xzz")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("windows:1")).toThrow(/unknown capture source/);
   });
 });
 
