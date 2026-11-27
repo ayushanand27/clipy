@@ -5,6 +5,12 @@ DESKTOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TAURI_DIR="$DESKTOP_DIR/src-tauri"
 FFMPEG_LIB_DIR="$TAURI_DIR/target/native-deps/Spacedrive.framework/Libraries"
 
+# The app's Rust tests link the macOS FFmpeg framework, which exists only on macOS.
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "scripts/test-rust.sh runs on macOS only. For what runs on other systems, see \"Test it\" in desktop/README.md." >&2
+  exit 1
+fi
+
 if [ ! -d "$FFMPEG_LIB_DIR" ]; then
   (
     cd "$DESKTOP_DIR"
