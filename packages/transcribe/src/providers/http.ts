@@ -48,6 +48,12 @@ export const PROVIDER_ANSWER_WAIT_MS = 20 * 60 * 1000;
 export interface RequestTiming {
   idleMs?: number;
   answerWaitMs?: number;
+  /**
+   * Called after each upload slice is handed to the connection, with the
+   * bytes sent so far and the body's total. Rises to `total`; not called for
+   * a request without a body.
+   */
+  onUpload?: (sentBytes: number, totalBytes: number) => void;
 }
 
 /** Upload slice: progress is counted per slice handed to the connection. */
@@ -115,7 +121,8 @@ async function send(provider: string, url: string, init: RequestInit, signal: Ab
           }
           bump();
           controller.enqueue(body.bytes.subarray(offset, offset + UPLOAD_SLICE));
-          offset += UPLOAD_SLICE;
+          offset = Math.min(offset + UPLOAD_SLICE, body.bytes.byteLength);
+          timing.onUpload?.(offset, body.bytes.byteLength);
         },
       });
       finalInit = { ...finalInit, headers, body: stream, duplex: "half" };

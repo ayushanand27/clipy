@@ -3,7 +3,7 @@ import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson, sleep } from "./http.js";
 import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
-import type { AudioInput, EngineOutput } from "./common.js";
+import { uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com";
 
@@ -42,6 +42,9 @@ export async function transcribeAssemblyAI(
       joinUrl(base, "v2/upload"),
       { method: "POST", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: new Uint8Array(audio) },
       input.signal,
+      undefined,
+      // The upload is 0 to 0.2; polling the job takes it on from there.
+      { onUpload: uploadProgress(input, 0.2) },
     ),
   );
   if (!up.success) throw new ProviderError(provider, 200, "upload answer had no upload_url");
