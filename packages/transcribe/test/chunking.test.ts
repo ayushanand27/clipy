@@ -167,6 +167,51 @@ describe("mergePieces", () => {
     const merged = mergePieces([{ plan: plan[0], segments: [{ start: 1, end: 3, text: "a" }, { start: 2.5, end: 4, text: "b" }] }]);
     expect(merged[1]).toEqual({ startMs: 3000, endMs: 4000, text: "b" });
   });
+
+  it("stays sorted, never overlaps and stays inside the recording across many random layouts", () => {
+    // mulberry32: a small seeded PRNG, so a failing seed can be replayed.
+    const mulberry32 = (seed: number) => {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = a;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+      };
+    };
+    for (let seed = 1; seed <= 300; seed++) {
+      const rnd = mulberry32(seed);
+      const total = 1 + rnd() * 3000;
+      const silences: SilenceSpan[] = [];
+      for (let t = rnd() * 50; t < total; t += 3 + rnd() * 200) silences.push({ startSec: t, endSec: t + 0.2 + rnd() * 3 });
+      for (const opts of Object.values(LOCAL_CHUNKING)) {
+        const plan = planChunks(silences, total, opts);
+        // Made-up segments over each piece's whole audio, overlap included:
+        // some overlap each other, a few run backwards or have no text.
+        const pieces = plan.map((p) => {
+          const segments = [];
+          for (let k = Math.floor(rnd() * 12); k > 0; k--) {
+            const start = rnd() * p.extractDurSec;
+            const end = rnd() < 0.1 ? start - rnd() : Math.min(p.extractDurSec, start + rnd() * 6);
+            segments.push({ start, end, text: rnd() < 0.05 ? "  " : `w${k}` });
+          }
+          return { plan: p, segments };
+        });
+        const merged = mergePieces(pieces);
+        // One expect per layout keeps hundreds of seeds fast; the message names the seed and segment.
+        const totalMs = Math.round(total * 1000);
+        const bad = merged.findIndex(
+          (s, i) =>
+            s.startMs < 0 ||
+            s.endMs < s.startMs ||
+            s.endMs > totalMs ||
+            (i > 0 && (s.startMs < merged[i - 1].startMs || s.startMs < merged[i - 1].endMs)),
+        );
+        expect(bad, `seed ${seed}, ${plan.length} pieces, segment ${bad}: ${JSON.stringify(merged.slice(Math.max(0, bad - 1), bad + 1))}`).toBe(-1);
+      }
+    }
+  });
 });
 
 describe("grouping", () => {
