@@ -160,6 +160,29 @@ export interface RelativeSegment {
   text: string;
 }
 
+/**
+ * Keep provider segments inside the audio they were made from: a start below
+ * 0 moves to 0 and an end past `durSec` moves back to `durSec`. A segment that
+ * lies wholly outside the audio (or only touches its edge) is dropped, and one
+ * whose times are not finite numbers too. Hosted providers can report times
+ * outside the audio (a Whisper server ending the last segment at its 30 s
+ * window, a segment starting at -0.2 s), and a segment that runs far past its
+ * piece would otherwise have its centre outside the piece and be lost when the
+ * pieces are merged.
+ */
+export function clampSegments(segments: RelativeSegment[], durSec: number): RelativeSegment[] {
+  const out: RelativeSegment[] = [];
+  for (const s of segments) {
+    if (!Number.isFinite(s.start) || !Number.isFinite(s.end)) continue;
+    const start = Math.max(0, s.start);
+    const end = Math.min(Math.max(s.end, s.start), durSec);
+    // Past the end, or a segment with length that clamping shrank to nothing.
+    if (end < start || (end === start && s.end > s.start)) continue;
+    out.push({ start, end, text: s.text });
+  }
+  return out;
+}
+
 export interface PieceResult {
   plan: ChunkPlan;
   segments: RelativeSegment[];

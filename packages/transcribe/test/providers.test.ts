@@ -96,6 +96,38 @@ describe("openai-compatible", () => {
     ]);
   });
 
+  it("keeps segment times inside the audio when the server reports times outside it", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        segments: [
+          { start: 0.5, end: 30, text: " hello there" },
+          { start: -0.2, end: 1, text: " neg" },
+          { start: 6, end: 7, text: " after the end" },
+        ],
+      }),
+    );
+    const r = await transcribeOpenAICompatible(await audioInput(4), { baseUrl: server.url, apiKey: KEY, model: "m" });
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 1000, text: "neg" },
+      { startMs: 1000, endMs: 4000, text: "hello there" },
+    ]);
+  });
+
+  it("keeps each piece's segments inside that piece, so none is lost or spills into the next", async () => {
+    server = await fakeServer((_req, res) => json(res, { segments: [{ start: 0.5, end: 60, text: "runs past the piece" }] }));
+    // Same layout as above: pieces of 7.5, 9 and 8.5 s starting at 0, 7.5 and 16.5 s.
+    const input = await audioInput(25, [
+      { startSec: 7, endSec: 8 },
+      { startSec: 16, endSec: 17 },
+    ]);
+    const r = await transcribeOpenAICompatible(input, { baseUrl: server.url, apiKey: KEY, model: "m" }, { maxUploadBytes: 44 + 10 * 32000 });
+    expect(r.segments).toEqual([
+      { startMs: 500, endMs: 7500, text: "runs past the piece" },
+      { startMs: 8000, endMs: 16500, text: "runs past the piece" },
+      { startMs: 17000, endMs: 25000, text: "runs past the piece" },
+    ]);
+  });
+
   it("sends no Authorization header when the key is empty (local servers)", async () => {
     server = await fakeServer((_req, res) => json(res, { text: "just text" }));
     const r = await transcribeOpenAICompatible(await audioInput(2), { baseUrl: server.url, apiKey: "", model: "m" });
@@ -179,6 +211,53 @@ describe("deepgram", () => {
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { err_msg: SECRET_TEXT }, 402));
     await expectSafeError(transcribeDeepgram(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "deepgram", 402);
+  });
+});
+
+describe("hosted segment times outside the audio", () => {
+  it("deepgram: an utterance ending after the audio ends at the audio's end", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        results: {
+          channels: [{ alternatives: [{ transcript: "x" }] }],
+          utterances: [
+            { start: -0.3, end: 0.8, transcript: "Early." },
+            { start: 1, end: 99, transcript: "Too long." },
+          ],
+        },
+      }),
+    );
+    const r = await transcribeDeepgram(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 800, text: "Early." },
+      { startMs: 1000, endMs: 4000, text: "Too long." },
+    ]);
+  });
+
+  it("elevenlabs: a word ending after the audio ends at the audio's end", async () => {
+    server = await fakeServer((_req, res) => json(res, { words: [{ text: "Hello", start: 0.1, end: 50, type: "word" }] }));
+    const r = await transcribeElevenLabs(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 4000, text: "Hello" }]);
+  });
+
+  it("assemblyai: utterances (in ms) are kept inside the audio, and one wholly after it is dropped", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/upload") return json(res, { upload_url: "u" });
+      return json(res, {
+        id: "t4",
+        status: "completed",
+        utterances: [
+          { text: "Start.", start: -500, end: 900 },
+          { text: "Middle.", start: 1000, end: 90000 },
+          { text: "Ghost.", start: 120000, end: 121000 },
+        ],
+      });
+    });
+    const r = await transcribeAssemblyAI(await audioInput(4), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 900, text: "Start." },
+      { startMs: 1000, endMs: 4000, text: "Middle." },
+    ]);
   });
 });
 

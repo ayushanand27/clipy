@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  clampSegments,
   groupTokensIntoSegments,
   groupWordsIntoSegments,
   mergePieces,
@@ -166,6 +167,67 @@ describe("mergePieces", () => {
     const plan = planChunks([], 10, LOCAL_CHUNKING["english-fast"]);
     const merged = mergePieces([{ plan: plan[0], segments: [{ start: 1, end: 3, text: "a" }, { start: 2.5, end: 4, text: "b" }] }]);
     expect(merged[1]).toEqual({ startMs: 3000, endMs: 4000, text: "b" });
+  });
+});
+
+describe("clampSegments", () => {
+  it("leaves segments inside the audio as they are", () => {
+    const segs = [
+      { start: 0, end: 1.5, text: "a" },
+      { start: 2, end: 4, text: "b" },
+    ];
+    expect(clampSegments(segs, 4)).toEqual(segs);
+  });
+
+  it("moves a start below 0 up to 0 and an end past the audio back to its end", () => {
+    expect(
+      clampSegments(
+        [
+          { start: -0.2, end: 1, text: "early" },
+          { start: 0.5, end: 30, text: "late" },
+        ],
+        4,
+      ),
+    ).toEqual([
+      { start: 0, end: 1, text: "early" },
+      { start: 0.5, end: 4, text: "late" },
+    ]);
+  });
+
+  it("drops segments that lie wholly outside the audio", () => {
+    expect(
+      clampSegments(
+        [
+          { start: -2, end: -0.5, text: "before" },
+          { start: -1, end: 0, text: "ends at 0" },
+          { start: 4, end: 5, text: "starts at the end" },
+          { start: 9, end: 12, text: "after" },
+          { start: 1, end: 2, text: "kept" },
+        ],
+        4,
+      ),
+    ).toEqual([{ start: 1, end: 2, text: "kept" }]);
+  });
+
+  it("keeps a zero-length segment inside the audio", () => {
+    expect(clampSegments([{ start: 2, end: 2, text: "tick" }], 4)).toEqual([{ start: 2, end: 2, text: "tick" }]);
+  });
+
+  it("treats an end before the start as a zero-length segment at the start", () => {
+    expect(clampSegments([{ start: 3, end: 1, text: "backwards" }], 4)).toEqual([{ start: 3, end: 3, text: "backwards" }]);
+  });
+
+  it("drops segments with times that are not finite numbers", () => {
+    expect(
+      clampSegments(
+        [
+          { start: Number.NaN, end: 1, text: "nan" },
+          { start: 0, end: Number.POSITIVE_INFINITY, text: "inf" },
+          { start: 0, end: 1, text: "ok" },
+        ],
+        4,
+      ),
+    ).toEqual([{ start: 0, end: 1, text: "ok" }]);
   });
 });
 
