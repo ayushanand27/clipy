@@ -101,9 +101,28 @@ export interface ChatOptions {
   messages: ChatMessage[];
 }
 
-function stripCodeFence(text: string): string {
-  const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i.exec(text);
-  return fenced ? fenced[1] : text;
+/** A ```json fence around the whole answer. */
+const WHOLE_FENCE = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i;
+/** The first ```json fence anywhere in the answer. */
+const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
+
+/**
+ * The JSON inside a ```json fence, or the text itself:
+ * - the whole answer is one fence: its inside;
+ * - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
+ *   string in it holds backticks);
+ * - prose around a fence, as local models often answer ("Here are the
+ *   moments:" and then a ```json block): the inside of the first fence.
+ *
+ * strip_code_fence in the Rust crate (clipy-local-moments) does the same; both
+ * are tested against one list of cases in its tests/code-fences.json.
+ */
+export function stripCodeFence(text: string): string {
+  const whole = WHOLE_FENCE.exec(text);
+  if (whole) return whole[1];
+  if (/^\s*[{[]/.test(text)) return text;
+  const first = FIRST_FENCE.exec(text);
+  return first ? first[1] : text;
 }
 
 export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed: T; raw: { text: string } }> {
