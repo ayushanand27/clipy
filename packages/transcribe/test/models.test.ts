@@ -66,20 +66,33 @@ describe("LOCAL_MODELS", () => {
 });
 
 describe("formatBytes", () => {
-  it("formats 0 as 0 KB", () => {
+  it("prints KB under 1 MB", () => {
     expect(formatBytes(0)).toBe("0 KB");
+    expect(formatBytes(400_000)).toBe("400 KB");
+    expect(formatBytes(816_730)).toBe("817 KB");
   });
 
-  it("formats 999999 as 1000 KB", () => {
-    expect(formatBytes(999999)).toBe("1000 KB");
+  it("moves to MB when KB would round up to 1000", () => {
+    expect(formatBytes(999_999)).toBe("1 MB");
+    expect(formatBytes(1_000_000)).toBe("1 MB");
   });
 
-  it("formats 161000000 as 161 MB", () => {
-    expect(formatBytes(161000000)).toBe("161 MB");
+  it("prints whole MB from 1 MB up to 1 GB, as before", () => {
+    expect(formatBytes(104_337_827)).toBe("104 MB");
+    expect(formatBytes(161_000_000)).toBe("161 MB");
+    expect(formatBytes(999_499_999)).toBe("999 MB");
   });
 
-  it("formats 1600000000 as 1.6 GB", () => {
-    expect(formatBytes(1600000000)).toBe("1.6 GB");
+  it("prints GB with one decimal from 1 GB", () => {
+    expect(formatBytes(999_500_000)).toBe("1.0 GB");
+    expect(formatBytes(1_000_000_000)).toBe("1.0 GB");
+    expect(formatBytes(1_600_000_000)).toBe("1.6 GB");
+    expect(formatBytes(12_340_000_000)).toBe("12.3 GB");
+  });
+
+  it("keeps the text ModelNotInstalledError gives for each model", () => {
+    expect(new ModelNotInstalledError("english-fast").message).toContain("one-time 104 MB download");
+    expect(new ModelNotInstalledError("multilingual").message).toContain("one-time 161 MB download");
   });
 });
 
