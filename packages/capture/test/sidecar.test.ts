@@ -70,6 +70,50 @@ describe("samplesToEvents", () => {
   it("returns nothing without samples", () => {
     expect(samplesToEvents([], T0)).toEqual([]);
   });
+
+  it("pairs every up with a down and keeps times in range across many random streams", () => {
+    // mulberry32: a small seeded PRNG, so a failing seed can be replayed.
+    const mulberry32 = (seed: number) => {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = a;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+      };
+    };
+    for (let seed = 1; seed <= 500; seed++) {
+      const rnd = mulberry32(seed);
+      const durationMs = Math.floor(rnd() * 5000);
+      // Samples from before the start to after the end, in random order, with
+      // any button bitmask from 0 to 7 (the same mask often repeats, as a held button does).
+      const samples: PointerSample[] = [];
+      let buttons = 0;
+      for (let k = Math.floor(rnd() * 120); k > 0; k--) {
+        if (rnd() < 0.4) buttons = Math.floor(rnd() * 8);
+        const dt = Math.floor(rnd() * (durationMs + 1000)) - 500;
+        samples.push(s(dt, Math.floor(rnd() * 4), Math.floor(rnd() * 4), buttons));
+      }
+      const events = samplesToEvents(samples, T0, T0 + durationMs);
+      const where = `seed ${seed}, ${samples.length} samples over ${durationMs} ms`;
+      const held = new Set<number>();
+      let problem: string | null = null;
+      events.forEach((e, i) => {
+        if (problem) return;
+        if (!(e.time_ms >= 0 && e.time_ms <= durationMs)) problem = `event ${i} at ${e.time_ms} ms is outside 0..${durationMs}`;
+        else if (i > 0 && e.time_ms < events[i - 1].time_ms) problem = `event ${i} at ${e.time_ms} ms comes after ${events[i - 1].time_ms} ms`;
+        else if (e.kind === "down") {
+          if (held.has(e.button!)) problem = `event ${i}: button ${e.button} down twice`;
+          held.add(e.button!);
+        } else if (e.kind === "up") {
+          if (!held.has(e.button!)) problem = `event ${i}: button ${e.button} up without a down`;
+          held.delete(e.button!);
+        }
+      });
+      expect(problem, where).toBeNull();
+    }
+  });
 });
 
 describe("helper scripts", () => {
