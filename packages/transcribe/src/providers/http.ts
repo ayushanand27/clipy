@@ -7,6 +7,8 @@
 export class ProviderError extends Error {
   readonly provider: string;
   readonly status?: number;
+  /** What went wrong, in the same safe words as the message (no key, no body). */
+  readonly detail?: string;
   constructor(provider: string, status?: number, detail?: string) {
     let msg: string;
     if (status === undefined) {
@@ -22,8 +24,17 @@ export class ProviderError extends Error {
     this.name = "ProviderError";
     this.provider = provider;
     this.status = status;
+    this.detail = status === undefined ? (detail ?? "the provider could not be reached") : detail;
   }
 }
+
+/**
+ * Statuses that mean a setting is wrong (400 bad request or model, 401/403
+ * key, 404 base URL or model) or that the audio is too large (413). The same
+ * answer would come back for every piece of a recording, so these stop it at
+ * once rather than becoming gaps.
+ */
+export const STOPS_EVERY_PIECE = new Set([400, 401, 403, 404, 413]);
 
 export function joinUrl(base: string, path: string): string {
   return `${base.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;

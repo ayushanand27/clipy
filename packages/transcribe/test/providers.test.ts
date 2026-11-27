@@ -487,3 +487,116 @@ describe("response safety", () => {
     });
   });
 });
+
+describe("a hosted piece that fails", () => {
+  // 25 s of audio, a 10 s upload limit and silences at 7-8 and 16-17 s: three pieces.
+  const SILENCES = [
+    { startSec: 7, endSec: 8 },
+    { startSec: 16, endSec: 17 },
+  ];
+  const LIMITS = { maxUploadBytes: 44 + 10 * 32000 };
+
+  /** An OpenAI-compatible stub where `fail(n)` answers piece n (1-based) instead. */
+  async function threePieces(fail: (n: number, res: import("node:http").ServerResponse) => boolean | Promise<boolean>) {
+    server = await fakeServer(async (_req, res) => {
+      const n = server!.requests.length;
+      if (await fail(n, res)) return;
+      json(res, { language: "en", segments: [{ start: 0.5, end: 1.5, text: `piece ${n}` }] });
+    });
+    const input = await audioInput(25, SILENCES);
+    return { input, run: (signal?: AbortSignal) => transcribeOpenAICompatible({ ...input, signal }, { baseUrl: server!.url, apiKey: KEY, model: "m" }, LIMITS) };
+  }
+
+  it("keeps the other pieces and records a 500 as a gap", async () => {
+    const { input, run } = await threePieces((n, res) => (n === 2 ? (json(res, { error: SECRET_TEXT }, 500), true) : false));
+    const r = await run();
+    expect(server!.requests).toHaveLength(3);
+    expect(r.segments).toEqual([
+      { startMs: 500, endMs: 1500, text: "piece 1" },
+      { startMs: 17000, endMs: 18000, text: "piece 3" },
+    ]);
+    expect(r.gaps).toHaveLength(1);
+    const [gap] = r.gaps;
+    // Piece 2 is extracted from 7.5 s and owns the timeline up to the next cut.
+    expect(gap.startMs).toBeGreaterThanOrEqual(7000);
+    expect(gap.endMs).toBeLessThanOrEqual(17000);
+    expect(gap.endMs).toBeGreaterThan(gap.startMs);
+    expect(gap.reason).toBe("openai-compatible could not transcribe this part (HTTP 500)");
+    expect(gap.reason).not.toContain(SECRET_TEXT);
+    expect(r.language).toBe("en");
+    expect(input.progress.at(-1)).toBe(1);
+    expect(input.progress).toEqual([...input.progress].sort((a, b) => a - b));
+  });
+
+  it("records an answer cut off part way as a gap", async () => {
+    const { run } = await threePieces((n, res) => {
+      if (n !== 3) return false;
+      res.setHeader("content-type", "application/json");
+      res.write('{"segments":');
+      setTimeout(() => res.destroy(), 20);
+      return true;
+    });
+    const r = await run();
+    expect(r.segments.map((s) => s.text)).toEqual(["piece 1", "piece 2"]);
+    expect(r.gaps.map((g) => g.reason)).toEqual(["openai-compatible could not transcribe this part: the answer was cut off"]);
+  });
+
+  for (const status of [400, 401, 403, 404, 413]) {
+    it(`rejects at once on a ${status} (a setting is wrong or the piece is too large)`, async () => {
+      const { run } = await threePieces((n, res) => (n === 2 ? (json(res, { error: SECRET_TEXT }, status), true) : false));
+      await expectSafeError(run(), "openai-compatible", status);
+      expect(server!.requests).toHaveLength(2);
+    });
+  }
+
+  it("rejects with the first error when every piece fails", async () => {
+    const { run } = await threePieces((n, res) => (json(res, { error: SECRET_TEXT }, [500, 502, 504][n - 1]), true));
+    await expectSafeError(run(), "openai-compatible", 500);
+    expect(server!.requests).toHaveLength(3);
+  });
+
+  it("rejects with AbortError when cancelled mid-way, without a gap", async () => {
+    const ac = new AbortController();
+    const { run } = await threePieces((n) => {
+      if (n !== 2) return false;
+      setTimeout(() => ac.abort(), 20);
+      return new Promise<boolean>(() => undefined);
+    });
+    await expect(run(ac.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(server!.requests).toHaveLength(2);
+  });
+
+  it("keeps Gemini's other pieces when one answer is not the transcript format", async () => {
+    let n = 0;
+    server = await fakeServer((_req, res) => {
+      n++;
+      const text = n === 2 ? JSON.stringify({ words: [SECRET_TEXT] }) : JSON.stringify({ segments: [{ start: 1, end: 2, text: `part ${n}` }] });
+      json(res, { candidates: [{ content: { parts: [{ text }] } }] });
+    });
+    const input = await audioInput(30, [
+      { startSec: 9, endSec: 11 },
+      { startSec: 19, endSec: 21 },
+    ]);
+    const r = await transcribeGemini(input, { apiKey: KEY, baseUrl: server.url }, { maxSec: 12, targetSec: 10 });
+    expect(n).toBe(3);
+    expect(r.segments.map((s) => s.text)).toEqual(["part 1", "part 3"]);
+    expect(r.gaps).toEqual([expect.objectContaining({ reason: "gemini could not transcribe this part: the answer did not match the transcript format" })]);
+  });
+
+  it("does the same through transcribe() for a long Gemini recording", async () => {
+    server = await fakeServer((_req, res) =>
+      server!.requests.length === 2
+        ? json(res, { error: { message: SECRET_TEXT } }, 500)
+        : json(res, { candidates: [{ content: { parts: [{ text: JSON.stringify({ segments: [{ start: 1, end: 2, text: "words" }] }) }] } }] }),
+    );
+    const dir = tempDir();
+    const wav = join(dir, "long.wav");
+    // 600 s of a steady tone: no silence, so no piece is skipped as silent.
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=600", "-ar", "16000", "-ac", "1", wav]);
+    const r = await transcribe(wav, { kind: "gemini", apiKey: KEY, baseUrl: server.url });
+    const sent = server.requests.length;
+    expect(sent).toBeGreaterThanOrEqual(3);
+    expect(r.segments).toHaveLength(sent - 1);
+    expect(r.gaps).toEqual([expect.objectContaining({ reason: "gemini could not transcribe this part (HTTP 500)" })]);
+  }, 60_000);
+});

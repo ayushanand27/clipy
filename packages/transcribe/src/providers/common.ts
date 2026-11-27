@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { BYTES_PER_SECOND, detectSilences, measureMeanVolume, readWavSlice, silenceThresholds, throwIfAborted, type WavInfo } from "../audio.js";
 import { mergePieces, planChunks, speechSecIn, trimToSpeech, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
 import type { TranscriptGap, TranscriptSegment } from "../types.js";
+import { ProviderError, STOPS_EVERY_PIECE } from "./http.js";
 
 /** What every engine is handed: the extracted 16 kHz mono WAV and a way to find its silences. */
 export interface AudioInput {
@@ -107,9 +108,27 @@ export function pieceGap(p: ChunkPlan, reason: string): TranscriptGap {
 }
 
 /**
+ * The gap reason for a piece the provider failed on, or null when the error
+ * must stop the whole recording: a cancel, anything that is not a
+ * ProviderError (a local file error), or a status in STOPS_EVERY_PIECE.
+ */
+export function pieceFailureReason(err: unknown, signal?: AbortSignal): string | null {
+  if (signal?.aborted || !(err instanceof ProviderError)) return null;
+  if (err.status !== undefined && STOPS_EVERY_PIECE.has(err.status)) return null;
+  const prefix = `${err.provider} could not transcribe this part`;
+  // An HTTP error status says enough; a failed answer (no status, or a 2xx
+  // that could not be read) is named by its detail.
+  if (err.status === undefined || (err.status < 400 && err.detail)) return `${prefix}: ${err.detail}`;
+  return `${prefix} (HTTP ${err.status})`;
+}
+
+/**
  * Send the audio to a provider in pieces small enough for its upload limit,
  * cut in silences, one piece at a time, and merge the results. A piece with
- * no speech at all is not sent and is reported as a gap.
+ * no speech at all is not sent and is reported as a gap. A piece the provider
+ * fails on (a 500, a cut-off or malformed answer) becomes a gap too and the
+ * rest continue; see pieceFailureReason for the errors that stop everything.
+ * If every piece sent fails, the first error is thrown.
  */
 export async function runInPieces(
   input: AudioInput,
@@ -123,6 +142,8 @@ export async function runInPieces(
   const pieces: Array<{ plan: (typeof plan)[number]; segments: RelativeSegment[] }> = [];
   const gaps: TranscriptGap[] = [];
   let language: string | undefined;
+  let firstError: unknown;
+  let sent = 0;
   for (const [i, p] of plan.entries()) {
     throwIfAborted(input.signal);
     if (skip.has(p.index)) {
@@ -132,11 +153,21 @@ export async function runInPieces(
     }
     const wav =
       plan.length === 1 ? await readFile(input.wavPath) : await readWavSlice(input.wavPath, input.info, p.extractStartSec, p.extractDurSec);
-    const out = await run(wav, p.extractDurSec);
-    language ??= out.language;
-    pieces.push({ plan: p, segments: out.segments });
+    sent++;
+    try {
+      const out = await run(wav, p.extractDurSec);
+      language ??= out.language;
+      pieces.push({ plan: p, segments: out.segments });
+    } catch (err) {
+      const reason = pieceFailureReason(err, input.signal);
+      if (reason === null) throw err;
+      firstError ??= err;
+      gaps.push(pieceGap(p, reason));
+    }
     input.onProgress?.((i + 1) / plan.length);
   }
+  if (sent > 0 && pieces.length === 0) throw firstError;
+  gaps.sort((a, b) => a.startMs - b.startMs);
   return { segments: mergePieces(pieces), language, gaps };
 }
 
