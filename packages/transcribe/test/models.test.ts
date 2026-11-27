@@ -14,7 +14,7 @@ import {
   modelStatus,
   type LocalModel,
 } from "../src/models.js";
-import { ModelNotInstalledError, transcribeLocal } from "../src/local.js";
+import { ModelNotInstalledError, recognizerConfig, transcribeLocal } from "../src/local.js";
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
@@ -294,3 +294,22 @@ describe("transcribeLocal with a broken model", () => {
   });
 });
 
+
+describe("the spoken language on device", () => {
+  type Whisper = { modelConfig: { whisper?: { language: string }; nemoCtc?: unknown } };
+
+  it("passes Whisper the language when set, and leaves it to detect otherwise", () => {
+    expect((recognizerConfig("multilingual", "/m", 2) as Whisper).modelConfig.whisper?.language).toBe("");
+    expect((recognizerConfig("multilingual", "/m", 2, "ja") as Whisper).modelConfig.whisper?.language).toBe("ja");
+    // english-fast has no language setting.
+    expect(recognizerConfig("english-fast", "/m", 2, "en")).toEqual(recognizerConfig("english-fast", "/m", 2));
+  });
+
+  it("refuses a language other than English for english-fast, before anything else", async () => {
+    const err = await transcribeLocal(await audioInput(1), "english-fast", tempDir(), undefined, "fr").catch((e: Error) => e);
+    expect(err).not.toBeInstanceOf(ModelNotInstalledError);
+    expect((err as Error).message).toMatch(/"english-fast" model transcribes only English.*"fr".*multilingual/);
+    // English is fine: it gets as far as the missing model.
+    await expect(transcribeLocal(await audioInput(1), "english-fast", tempDir(), undefined, "en")).rejects.toBeInstanceOf(ModelNotInstalledError);
+  });
+});
