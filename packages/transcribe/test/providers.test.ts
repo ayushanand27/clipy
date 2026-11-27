@@ -9,6 +9,7 @@ import { transcribeDeepgram } from "../src/providers/deepgram.js";
 import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
 import { GeminiTranscript, transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, request, requestJson } from "../src/providers/http.js";
+import { languageCode } from "../src/providers/common.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { runInPieces } from "../src/providers/common.js";
 import { ffmpeg, hasFfmpeg, audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer, type Handler } from "./helpers.js";
@@ -56,7 +57,7 @@ describe("openai-compatible", () => {
       { startMs: 500, endMs: 1250, text: "hello world." },
       { startMs: 1500, endMs: 2000, text: "second" },
     ]);
-    expect(r.language).toBe("english");
+    expect(r.language).toBe("en");
     expect(r.engine).toBe("openai-compatible:whisper-1");
     expect(input.progress.at(-1)).toBe(1);
 
@@ -354,7 +355,7 @@ describe("assemblyai", () => {
       { startMs: 100, endMs: 3500, text: "One two." },
       { startMs: 5000, endMs: 5400, text: "Three" },
     ]);
-    expect(r.language).toBe("en_us");
+    expect(r.language).toBe("en");
     expect(r.engine).toBe("assemblyai");
     const [upload, create] = server.requests;
     expect(upload.headers.authorization).toBe(KEY);
@@ -472,7 +473,7 @@ describe("elevenlabs", () => {
       { startMs: 100, endMs: 3200, text: "Good morning." },
       { startMs: 5000, endMs: 5500, text: "Again" },
     ]);
-    expect(r.language).toBe("eng");
+    expect(r.language).toBe("en");
     expect(r.engine).toBe("elevenlabs:scribe_v2");
     const [req] = server.requests;
     expect(req.url).toBe("/v1/speech-to-text");
@@ -1130,5 +1131,100 @@ describe("revai", () => {
     expect((err as Error).message).toMatch(/revai.*timed out/);
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(server.requests).toHaveLength(1);
+  });
+});
+
+describe("language codes", () => {
+  it.each([
+    // OpenAI and Groq verbose_json: the language name, in either case.
+    ["english", "en"],
+    ["chinese", "zh"],
+    ["English", "en"],
+    ["haitian creole", "ht"],
+    ["javanese", "jv"],
+    ["mandarin", "zh"],
+    // ISO 639-1, as Deepgram, Gemini and some self-hosted servers give it.
+    ["en", "en"],
+    [" DE ", "de"],
+    // Regional forms (AssemblyAI en_us, de_ch; BCP 47 en-US).
+    ["en_us", "en"],
+    ["de_ch", "de"],
+    ["pt-BR", "pt"],
+    // ISO 639-3 and 639-2, as ElevenLabs gives them.
+    ["eng", "en"],
+    ["fra", "fr"],
+    ["fre", "fr"],
+    ["cmn", "zh"],
+    ["zho", "zh"],
+    ["ori", "or"],
+    // No ISO 639-1 code exists: the three-letter code stays.
+    ["yue", "yue"],
+    ["cantonese", "yue"],
+    ["haw", "haw"],
+    ["fil", "fil"],
+  ])("maps %j to %j", (value, code) => {
+    expect(languageCode(value)).toBe(code);
+  });
+
+  it.each([undefined, null, "", "  ", "klingon", "e", "en us", "1234", "english!"])("leaves out %j", (value) => {
+    expect(languageCode(value)).toBeUndefined();
+  });
+
+  async function openaiLanguage(language: string): Promise<string | undefined> {
+    server = await fakeServer((_req, res) => json(res, { text: "hi", language, segments: [{ start: 0, end: 1, text: "hi" }] }));
+    const r = await transcribeOpenAICompatible(await audioInput(1), { baseUrl: server.url, apiKey: KEY, model: "whisper-1" });
+    await server.close();
+    server = null;
+    return r.language;
+  }
+
+  it("openai-compatible: a language name becomes its ISO 639-1 code, an unknown one is left out", async () => {
+    expect(await openaiLanguage("english")).toBe("en");
+    expect(await openaiLanguage("chinese")).toBe("zh");
+    expect(await openaiLanguage("not-a-language")).toBeUndefined();
+  });
+
+  it("transcribe() leaves the field out for an unknown language", async () => {
+    server = await fakeServer((_req, res) => json(res, { language: "not-a-language", segments: [{ start: 0, end: 1, text: "ok" }] }));
+    const dir = tempDir();
+    const media = join(dir, "tone.m4a");
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", media]);
+    const r = await transcribe(media, { kind: "openai-compatible", baseUrl: server.url, apiKey: KEY, model: "m" });
+    expect(r).not.toHaveProperty("language");
+  });
+
+  it("elevenlabs: an ISO 639-3 code becomes ISO 639-1", async () => {
+    for (const [value, code] of [["eng", "en"], ["spa", "es"], ["en", "en"], ["yue", "yue"]]) {
+      server = await fakeServer((_req, res) => json(res, { language_code: value, words: [] }));
+      expect((await transcribeElevenLabs(await audioInput(1), { apiKey: KEY, baseUrl: server.url })).language).toBe(code);
+      await server.close();
+      server = null;
+    }
+  });
+
+  it("assemblyai: a regional code loses its region", async () => {
+    for (const [value, code] of [["en_us", "en"], ["de_ch", "de"], ["es", "es"], ["haw", "haw"]]) {
+      server = await fakeServer((req, res) => {
+        if (req.url === "/v2/upload") return json(res, { upload_url: "u" });
+        return json(res, { id: "t", status: "completed", language_code: value, words: [] });
+      });
+      expect((await transcribeAssemblyAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 })).language).toBe(code);
+      await server.close();
+      server = null;
+    }
+  });
+
+  it("deepgram and gemini: ISO 639-1 stays, other forms are normalised", async () => {
+    server = await fakeServer((_req, res) => json(res, { results: { channels: [{ detected_language: "pt-BR", alternatives: [{ transcript: "" }] }], utterances: [] } }));
+    expect((await transcribeDeepgram(await audioInput(1), { apiKey: KEY, baseUrl: server.url })).language).toBe("pt");
+    await server.close();
+    for (const [value, code] of [["de", "de"], ["EN", "en"], ["French", "fr"]]) {
+      server = await fakeServer((_req, res) =>
+        json(res, { candidates: [{ content: { parts: [{ text: JSON.stringify({ language: value, segments: [] }) }] } }] }),
+      );
+      expect((await transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url })).language).toBe(code);
+      await server.close();
+      server = null;
+    }
   });
 });
