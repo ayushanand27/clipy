@@ -90,12 +90,22 @@ export function recognizerConfig(model: LocalModelId, dir: string, threads: numb
   };
 }
 
-function workerPath(): { path: string; execArgv: string[] } {
+/** Flags that let Node run .ts, where it does not by default (22.6 to 22.17). */
+const TYPE_STRIP_FLAGS = new Set(["--experimental-strip-types", "--experimental-transform-types"]);
+
+/**
+ * The worker script and the flags to fork it with. fork() does not pass on the
+ * parent's own flags when given execArgv, so a type-stripping flag the parent
+ * runs with is passed on: without it the child could not load the .ts worker.
+ */
+export function workerPath(parentExecArgv: readonly string[] = process.execArgv): { path: string; execArgv: string[] } {
   const js = fileURLToPath(new URL("./localWorker.js", import.meta.url));
   if (existsSync(js)) return { path: js, execArgv: [] };
   // Running from source (tests). Node 22.18+ strips the type annotations itself.
   const ts = fileURLToPath(new URL("./localWorker.ts", import.meta.url));
-  if ((process.features as { typescript?: unknown }).typescript) return { path: ts, execArgv: ["--no-warnings"] };
+  if ((process.features as { typescript?: unknown }).typescript) {
+    return { path: ts, execArgv: [...parentExecArgv.filter((flag) => TYPE_STRIP_FLAGS.has(flag)), "--no-warnings"] };
+  }
   // Older Node (20.x, early 22.x) cannot run .ts, so transpile it with the dev
   // TypeScript into the package's node_modules cache, where it still resolves
   // the package's own dependencies.
