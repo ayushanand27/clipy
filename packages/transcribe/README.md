@@ -39,11 +39,27 @@ const result = await transcribe("demo.mp4", { kind: "local", model: "english-fas
 (which engine produced them, for example `local:english-fast` or
 `deepgram:nova-3`), `language` when the engine reports one, and `gaps`.
 
-`TranscribeOptions`: `signal` to cancel, `onProgress` (a
-`TranscribeProgress` with a `stage` and a `fraction` from 0 to 1; `transcribe`
-reports `extract` and then `transcribe`, and the type also allows `download`
-for a host that shows a model download the same way), `modelDir` for the
-local models, and `speechEngine` (below).
+`TranscribeOptions`:
+
+- `signal` to cancel.
+- `onProgress`: a `TranscribeProgress` with a `stage` and a `fraction` from 0
+  to 1. `transcribe` reports `extract` and then `transcribe`; the type also
+  allows `download` for a host that shows a model download the same way.
+- `audioTrack` (`AudioTrack`): which audio track to transcribe when the file
+  has more than one, by its index among the audio tracks from 0, or `"mix"`
+  for all of them mixed together. Unset, ffmpeg picks one track by its own
+  rule (the one with the most channels).
+- `threads`: CPU threads for the `local` kind, a whole number from 1 to the
+  machine's `availableParallelism()`. The default is half of that, at least 1
+  and at most 4. A value out of range throws a `RangeError`.
+- `diarize`: ask for a speaker label on each segment, in
+  `TranscriptSegment.speaker`. Off by default. Only `deepgram` and
+  `assemblyai` support it; with any other kind, `diarize: true` throws before
+  any work starts.
+- `modelDir` for the local models, and `speechEngine` (below).
+
+Each segment has `startMs`, `endMs` and `text`, and a `speaker` label when
+`diarize` is on and the provider reports one.
 
 ## `TranscriptionConfig` kinds
 
@@ -56,6 +72,7 @@ local models, and `speechEngine` (below).
 | `assemblyai` | `apiKey`, optional `model`, optional `baseUrl` | AssemblyAI | Yes |
 | `elevenlabs` | `apiKey`, optional `model` (default `scribe_v2`), optional `baseUrl` | ElevenLabs | Yes |
 | `gemini` | `apiKey`, optional `model` (default `gemini-3.5-flash-lite`), optional `baseUrl` | Google Gemini | Yes |
+| `revai` | `apiKey`, optional `model` (sent as Rev.ai's `transcriber`; unset, Rev.ai picks), optional `baseUrl` | Rev.ai | Yes |
 
 `baseUrl` on the hosted kinds is only needed for a regional endpoint, a proxy
 or a test server. An `openai-compatible` `baseUrl` on your own machine keeps
@@ -83,8 +100,10 @@ unless `downloadModel` is called.
   resolves to its folder. The model is staged in a temporary folder and moved
   into place only once every file has verified, so a model folder is either
   complete or absent. A model that is already installed is returned as is. A
-  bad download throws `ChecksumError`, and one larger than expected
-  `DownloadTooLargeError`; nothing is installed either way.
+  bad download throws `ChecksumError`, one larger than expected
+  `DownloadTooLargeError`, and one that cannot be written to disk (a full
+  disk, a quota, a folder without write access) `ModelWriteError`, with the
+  error `code`; nothing is installed in any of these cases.
 - `modelStatus(model, modelDir?)` returns `{ installed, dir }` without
   touching the network.
 - `defaultModelDir()` is where models go by default:
@@ -94,10 +113,11 @@ unless `downloadModel` is called.
 
 `transcribe` with `kind: "local"` throws a `ModelNotInstalledError` (with
 `model` and `sizeBytes`) when the model is not installed. It also needs the
-speech engine, `sherpa-onnx-node`, which is not a dependency of this package:
-the host installs it and passes the path of its entry file as `speechEngine`
-(the CLI downloads it with `clipy speech install`). Without `speechEngine` it
-is resolved from this package's location.
+speech engine, `sherpa-onnx-node`. It is an optional peer dependency of this
+package, so installing the package does not install it: the host installs it
+and passes the path of its entry file as `speechEngine` (the CLI downloads it
+with `clipy speech install`). Without `speechEngine` it is resolved from this
+package's location.
 
 ## Gaps
 
@@ -115,6 +135,9 @@ transcript, each with `startMs`, `endMs` and a `reason`:
 
 ## Other exports
 
-`extractAudio(inputPath, outWavPath, signal?)` is the ffmpeg step on its own,
-and throws `NoAudioTrackError` for a file with no audio. `ModelFile` and
-`LocalModel` are the types behind `LOCAL_MODELS`.
+`extractAudio(inputPath, outWavPath, signal?, track?)` is the ffmpeg step on
+its own; `track` is an `AudioTrack`, as in `audioTrack` above. It throws
+`NoAudioTrackError` for a file with no audio. `resolveThreads(threads?, available?)`
+returns the thread count the `local` kind would use, and throws the same
+`RangeError` for a value out of range. `ModelFile` and `LocalModel` are the
+types behind `LOCAL_MODELS`.
