@@ -61,16 +61,60 @@ Security.
 
 ## Test it
 
+Not every step runs on every OS. From `desktop/`, after
+`pnpm install --frozen-lockfile`:
+
+| Step | macOS | Linux | Windows |
+|---|---|---|---|
+| `pnpm exec tsc --noEmit` | Yes | Yes | Yes |
+| `node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs` | Yes | Yes (the Apple Speech test is skipped) | Not run in CI |
+| The three crates (below) | Yes | Yes | Not run in CI |
+| `bash scripts/test-rust.sh --locked --lib` (the app's Rust tests) | Yes | No | No: a compile check only (below) |
+
+The crates in `src-tauri/crates/` are their own workspaces and need nothing
+beyond Rust. Run them as CI does:
+
 ```bash
-pnpm exec tsc --noEmit
-bash scripts/test-rust.sh --locked --lib   # finds the FFmpeg framework for you
-node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+(cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+(cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 ```
 
-`src-tauri/crates/clipy-local-moments` (moment selection),
-`src-tauri/crates/clipy-local-stt` (transcription) and
-`src-tauri/crates/clipy-local-edition` are separate crates with their own
-`cargo test`.
+`clipy-local-stt` runs with `--no-default-features` because its default
+features build the on-device engine (sherpa-onnx), whose build script
+downloads an archive.
+
+### macOS only
+
+```bash
+pnpm setup:native-deps                      # once: downloads the FFmpeg framework
+bash scripts/test-rust.sh --locked --lib    # finds the FFmpeg framework for you
+```
+
+`scripts/test-rust.sh` runs `cargo test` for the app itself, with
+`DYLD_FALLBACK_LIBRARY_PATH` pointing at the FFmpeg framework that
+`pnpm setup:native-deps` downloads. That framework exists only for macOS
+(`setup:native-deps` does nothing elsewhere), so on Linux and Windows the
+script stops with a message instead. Two encoder tests check their output
+with ffprobe (`brew install ffmpeg`).
+
+### Windows
+
+CI compiles the app on Windows but runs no Rust tests there. To do the same
+check: set `FFMPEG_DIR` to a shared FFmpeg 7 build (see FFmpeg above), then
+from `desktop/`:
+
+```bash
+pnpm tauri:icon
+pnpm run build
+node scripts/stage-ffmpeg-dlls.mjs
+node scripts/stage-segmentation-assets.mjs
+node scripts/stage-sherpa-onnx.mjs    # prints SHERPA_ONNX_ARCHIVE_DIR=...; set it in your environment
+cd src-tauri && cargo check --locked
+```
+
+`pnpm exec tsc --noEmit` works on Windows too. The node tests and the three
+crates are not run on Windows in CI.
 
 ## Drive it from an agent
 
