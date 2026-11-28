@@ -8,7 +8,7 @@ import { transcribeAssemblyAI } from "../src/providers/assemblyai.js";
 import { transcribeDeepgram } from "../src/providers/deepgram.js";
 import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
 import { GeminiTranscript, transcribeGemini } from "../src/providers/gemini.js";
-import { ProviderError, request, requestJson } from "../src/providers/http.js";
+import { ProviderError, request, requestJson, retryAfterMs } from "../src/providers/http.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { runInPieces } from "../src/providers/common.js";
 import { ffmpeg, hasFfmpeg, audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer, type Handler } from "./helpers.js";
@@ -1130,5 +1130,131 @@ describe("revai", () => {
     expect((err as Error).message).toMatch(/revai.*timed out/);
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(server.requests).toHaveLength(1);
+  });
+});
+
+describe("retry on rate limits", () => {
+  function limited(status: number, retryAfter?: string) {
+    return (res: import("node:http").ServerResponse) => {
+      res.statusCode = status;
+      if (retryAfter !== undefined) res.setHeader("retry-after", retryAfter);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ error: SECRET_TEXT }));
+    };
+  }
+
+  it("waits for Retry-After on a 429 and retries once", async () => {
+    server = await fakeServer((_req, res) => (server!.requests.length === 1 ? limited(429, "1")(res) : json(res, { ok: true })));
+    const t0 = Date.now();
+    const r = await requestJson("deepgram", `${server.url}/x`, { method: "POST", headers: { authorization: KEY }, body: "{}" });
+    expect(r).toEqual({ ok: true });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
+    expect(server.requests).toHaveLength(2);
+    // The retried request is the same request, body included.
+    expect(server.requests[1].body.toString()).toBe("{}");
+    expect(server.requests[1].headers.authorization).toBe(KEY);
+  });
+
+  it("resends a multipart upload whole, with a boundary that matches its own body", async () => {
+    server = await fakeServer((_req, res) => (server!.requests.length === 1 ? limited(429, "0")(res) : json(res, { ok: true })));
+    const audio = new Uint8Array(200 * 1024).map((_v, i) => i % 251);
+    const form = new FormData();
+    form.append("model", "whisper-1");
+    form.append("file", new Blob([audio], { type: "audio/wav" }), "piece.wav");
+    await requestJson("openai-compatible", `${server.url}/x`, { method: "POST", body: form });
+    expect(server.requests).toHaveLength(2);
+    for (const sent of server.requests) {
+      const boundary = /boundary=(.+)$/.exec(String(sent.headers["content-type"]))?.[1];
+      expect(boundary).toBeTruthy();
+      expect(sent.body.includes(Buffer.from(`--${boundary}--`))).toBe(true);
+      expect(sent.body.includes(Buffer.from(audio))).toBe(true);
+    }
+  });
+
+  it("never moves upload progress back when the retry resends the body", async () => {
+    server = await fakeServer((_req, res) => (server!.requests.length === 1 ? limited(429, "0")(res) : json(res, { ok: true })));
+    const body = new Uint8Array(300 * 1024);
+    const seen: number[] = [];
+    await requestJson("deepgram", `${server.url}/x`, { method: "POST", body }, undefined, undefined, {
+      onUploadProgress: (sent) => seen.push(sent),
+    });
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[1].body.length).toBe(body.byteLength);
+    expect(seen.length).toBeGreaterThan(0);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThan(seen[i - 1]);
+    expect(seen.at(-1)).toBe(body.byteLength);
+  });
+
+  it("retries a 503 the same way, through a provider", async () => {
+    server = await fakeServer((_req, res) =>
+      server!.requests.length === 1 ? limited(503, "0")(res) : json(res, { results: { utterances: [{ start: 0, end: 1, transcript: "Hi." }] } }),
+    );
+    const r = await transcribeDeepgram(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 1000, text: "Hi." }]);
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[1].body.length).toBe(44 + 32000);
+  });
+
+  it("gives up after the second 429 with the usual message", async () => {
+    server = await fakeServer((_req, res) => limited(429, "0")(res));
+    const p = transcribeElevenLabs(await audioInput(1), { apiKey: KEY, baseUrl: server.url });
+    await expectSafeError(p, "elevenlabs", 429);
+    await expect(p).rejects.toThrow("elevenlabs transcription failed (HTTP 429): rate limited, try again later");
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("gives up after a 429 then a 503, with the second status", async () => {
+    server = await fakeServer((_req, res) => limited(server!.requests.length === 1 ? 429 : 503, "0")(res));
+    await expect(request("gemini", `${server.url}/x`, {})).rejects.toThrow("gemini transcription failed (HTTP 503)");
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("does not retry other statuses", async () => {
+    for (const status of [400, 401, 413, 500, 502]) {
+      server = await fakeServer((_req, res) => limited(status, "0")(res));
+      await expectSafeError(requestJson("deepgram", `${server.url}/x`, {}), "deepgram", status);
+      expect(server.requests).toHaveLength(1);
+      await server.close();
+      server = null;
+    }
+  });
+
+  it("caps a long Retry-After", async () => {
+    server = await fakeServer((_req, res) => (server!.requests.length === 1 ? limited(429, "3600")(res) : json(res, { ok: true })));
+    const t0 = Date.now();
+    await expect(requestJson("deepgram", `${server.url}/x`, {}, undefined, undefined, { retryAfterCapMs: 200 })).resolves.toEqual({ ok: true });
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("stops the wait at once when cancelled", async () => {
+    server = await fakeServer((_req, res) => limited(429, "30")(res));
+    const ac = new AbortController();
+    const t0 = Date.now();
+    setTimeout(() => ac.abort(), 100);
+    await expect(requestJson("gemini", `${server.url}/x`, {}, ac.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it("does not time out while waiting to retry", async () => {
+    server = await fakeServer((_req, res) => (server!.requests.length === 1 ? limited(429, "1")(res) : json(res, { ok: true })));
+    await expect(requestJson("deepgram", `${server.url}/x`, {}, undefined, undefined, { idleMs: 300, answerWaitMs: 300 })).resolves.toEqual({ ok: true });
+  });
+
+  it("reads Retry-After as seconds or an HTTP date, capped", () => {
+    const now = Date.parse("2026-01-01T00:00:00Z");
+    const cap = 30_000;
+    expect(retryAfterMs("5", now, cap)).toBe(5000);
+    expect(retryAfterMs(" 0 ", now, cap)).toBe(0);
+    expect(retryAfterMs("120", now, cap)).toBe(cap);
+    expect(retryAfterMs("Thu, 01 Jan 2026 00:00:07 GMT", now, cap)).toBe(7000);
+    expect(retryAfterMs("Wed, 31 Dec 2025 23:59:00 GMT", now, cap)).toBe(0);
+    expect(retryAfterMs("Fri, 02 Jan 2026 00:00:00 GMT", now, cap)).toBe(cap);
+    // Missing or unreadable: a short default wait.
+    expect(retryAfterMs(null, now, cap)).toBe(1000);
+    expect(retryAfterMs("soon", now, cap)).toBe(1000);
+    expect(retryAfterMs("-3", now, cap)).toBe(1000);
+    expect(retryAfterMs("1.5", now, cap)).toBe(1000);
   });
 });
