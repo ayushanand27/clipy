@@ -208,6 +208,25 @@ describe("transcription presets", () => {
     });
   });
 
+  it("refuses a base URL for a keyed provider, without showing the key", () => {
+    const key = "dg-secret-123";
+    for (const kind of ["deepgram", "assemblyai", "elevenlabs", "gemini"]) {
+      const error = errorOf(() =>
+        loadConfig({
+          CLIPY_LOCAL_CONFIG: join(dir, "absent.json"),
+          CLIPY_TRANSCRIBE: kind,
+          CLIPY_TRANSCRIBE_API_KEY: key,
+          CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1",
+        }),
+      );
+      expect(error.message).toContain("CLIPY_TRANSCRIBE_BASE_URL");
+      expect(error.message).toMatch(/only applies to OpenAI-compatible transcription/);
+      expect(error.message).toContain(`not ${kind}`);
+      expect(error.message).not.toContain(key);
+      expect(error.stack ?? "").not.toContain(key);
+    }
+  });
+
   it("takes a custom OpenAI-compatible server, which may need no key", () => {
     saveConfig({ transcription: { kind: "openai-compatible", baseUrl: "http://127.0.0.1:8000/v1", model: "large-v3" } }, env);
     expect(loadConfig(env).transcription).toEqual({
