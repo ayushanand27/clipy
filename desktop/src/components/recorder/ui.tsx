@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useTranslations } from "use-intl";
 
 export type IconName =
@@ -279,8 +279,18 @@ export function SettingRow({
   children?: ReactNode;
   disabled?: boolean;
 }) {
+  const id = useId();
+  // A row with controls is a named group, so a screen reader that tabs into
+  // its select or fields says which setting they belong to. Truthiness, as in
+  // the render below: `{cond && <X />}` passes false when nothing is shown.
+  const grouped = Boolean(trailing) || Boolean(children);
   return (
-    <div className={`border-b border-subtle px-5 py-4 ${disabled ? "opacity-50" : ""}`}>
+    <div
+      role={grouped ? "group" : undefined}
+      aria-labelledby={grouped ? `${id}-title` : undefined}
+      aria-describedby={grouped && subtitle ? `${id}-subtitle` : undefined}
+      className={`border-b border-subtle px-5 py-4 ${disabled ? "opacity-50" : ""}`}
+    >
       <div className="flex items-center gap-3">
         {icon && (
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-row text-ink-text">
@@ -288,8 +298,8 @@ export function SettingRow({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <div className="text-[17px] font-semibold leading-tight text-ink-text">{title}</div>
-          {subtitle && <div className="mt-0.5 text-[13px] leading-snug text-ink-secondary">{subtitle}</div>}
+          <div id={`${id}-title`} className="text-[17px] font-semibold leading-tight text-ink-text">{title}</div>
+          {subtitle && <div id={`${id}-subtitle`} className="mt-0.5 text-[13px] leading-snug text-ink-secondary">{subtitle}</div>}
         </div>
         {trailing && <div className="shrink-0">{trailing}</div>}
       </div>
@@ -299,7 +309,8 @@ export function SettingRow({
 }
 
 export function SectionTitle({ children }: { children: ReactNode }) {
-  return <div className="px-5 pb-2 pt-5 text-[19px] font-bold text-ink-text">{children}</div>;
+  // A heading, so screen reader users can jump between sections.
+  return <h2 className="px-5 pb-2 pt-5 text-[19px] font-bold text-ink-text">{children}</h2>;
 }
 
 /** Back arrow + title, shared by every sub-screen. */
@@ -509,7 +520,12 @@ export function Menu<T extends string>({
   );
 }
 
-/** Compact select used inside settings rows (for example "720p ⌄"). */
+/**
+ * Compact select used inside settings rows (for example "720p ⌄"). Keyboard:
+ * Enter, Space or the arrow keys open it on the selected option; the arrow
+ * keys, Home and End move; Enter or Space picks; Escape and Tab close it and
+ * focus goes back to the button.
+ */
 export function InlineSelect<T extends string>({
   value,
   items,
@@ -523,14 +539,26 @@ export function InlineSelect<T extends string>({
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const listId = useId();
   const current = items.find((i) => i.value === value) ?? items[0];
+  const enabled = items.flatMap((item, i) => (item.disabled ? [] : [i]));
+  optionRefs.current.length = items.length;
+  // Closing unmounts the option that has focus; give focus back to the button
+  // so a keyboard user does not land at the top of the window.
+  const close = () => {
+    const hadFocus = wrapRef.current?.contains(document.activeElement) ?? false;
+    setOpen(false);
+    if (hadFocus) buttonRef.current?.focus();
+  };
   useEffect(() => {
     if (!open) return;
     function onDoc(e: MouseEvent): void {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     }
     function onKey(e: KeyboardEvent): void {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") close();
     }
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);
@@ -539,14 +567,45 @@ export function InlineSelect<T extends string>({
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+  // Opening moves focus to the selected option (or the first one that can be picked).
+  useEffect(() => {
+    if (!open) return;
+    const selected = items.findIndex((i) => i.value === value && !i.disabled);
+    optionRefs.current[selected >= 0 ? selected : (enabled[0] ?? -1)]?.focus();
+  }, [open]);
+  const onListKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Tab") {
+      // Not prevented: focus goes back to the button first, so Tab moves on from there.
+      close();
+      return;
+    }
+    const at = enabled.indexOf(optionRefs.current.findIndex((el) => el === document.activeElement));
+    let next: number | undefined;
+    if (e.key === "ArrowDown") next = enabled[Math.min(enabled.length - 1, at + 1)];
+    else if (e.key === "ArrowUp") next = enabled[Math.max(0, at - 1)];
+    else if (e.key === "Home") next = enabled[0];
+    else if (e.key === "End") next = enabled[enabled.length - 1];
+    else return;
+    e.preventDefault();
+    if (next !== undefined) optionRefs.current[next]?.focus();
+  };
   return (
     <div ref={wrapRef} className="relative">
       <button
+        ref={buttonRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={ariaLabel}
+        aria-controls={open ? listId : undefined}
+        // The label replaces the button's text, so it carries the current value too.
+        aria-label={current ? `${ariaLabel}: ${current.label}` : ariaLabel}
         onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
         className="flex max-w-[150px] items-center gap-1 rounded-lg px-2 py-1 text-[16px] font-semibold text-ink-text hover:bg-row"
       >
         <span className="truncate">{current?.label ?? ""}</span>
@@ -554,21 +613,30 @@ export function InlineSelect<T extends string>({
       </button>
       {open && (
         <div
+          id={listId}
           role="listbox"
+          aria-label={ariaLabel}
+          onKeyDown={onListKey}
           className="absolute right-0 top-full z-40 mt-1 min-w-[180px] max-w-[260px] overflow-hidden rounded-xl bg-surface py-1 shadow-pop animate-pop-in"
         >
-          {items.map((item) => (
+          {items.map((item, i) => (
             <button
               key={item.value}
+              ref={(el) => {
+                optionRefs.current[i] = el;
+              }}
               type="button"
               role="option"
               aria-selected={item.value === value}
               disabled={item.disabled}
+              // Arrow keys move between options; Tab leaves the list.
+              tabIndex={-1}
               onClick={() => {
                 onChange(item.value);
-                setOpen(false);
+                close();
               }}
-              className={`block w-full truncate px-3 py-2 text-left text-[15px] ${
+              // An inset ring: the list clips anything drawn outside an option.
+              className={`block w-full truncate px-3 py-2 text-left text-[15px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flash-500/60 ${
                 item.value === value ? "bg-sheet-link-soft text-sheet-link" : "text-ink-text hover:bg-row"
               } disabled:opacity-50`}
             >
@@ -620,5 +688,10 @@ export function Notice({ tone, children }: { tone: "info" | "warn" | "error" | "
         : tone === "ok"
           ? "border-status-ok-line bg-status-ok-soft text-status-ok"
           : "border-subtle bg-row text-ink-secondary";
-  return <div className={`rounded-xl border px-3 py-2 text-[12px] leading-snug ${cls}`}>{children}</div>;
+  // An error is announced when it appears; the other tones are read in place.
+  return (
+    <div role={tone === "error" ? "alert" : undefined} className={`rounded-xl border px-3 py-2 text-[12px] leading-snug ${cls}`}>
+      {children}
+    </div>
+  );
 }
