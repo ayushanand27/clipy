@@ -2,7 +2,7 @@
  * The model client the generated planner calls (`chatJSON`, `LLMError`), in
  * place of Clipy's server-side OpenRouter client. It talks to any
  * OpenAI-compatible chat completions endpoint: OpenRouter (default), OpenAI,
- * Google Gemini's OpenAI endpoint, Groq, Ollama, LM Studio, or a custom URL.
+ * Google Gemini's OpenAI endpoint, Groq, Mistral, Ollama, LM Studio, or a custom URL.
  *
  * With no provider configured the planner runs on rules only: `chatJSON`
  * answers "no spoken moments", so gestures, clicks and pointer rests are still
@@ -31,6 +31,7 @@ export const PROVIDER_BASE_URLS = {
   openai: "https://api.openai.com/v1",
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   groq: "https://api.groq.com/openai/v1",
+  mistral: "https://api.mistral.ai/v1",
   ollama: "http://127.0.0.1:11434/v1",
   lmstudio: "http://127.0.0.1:1234/v1",
 } as const;

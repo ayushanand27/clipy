@@ -85,10 +85,22 @@ describe("presets", () => {
     ["openai", "https://api.openai.com/v1", "gpt-4.1-mini"],
     ["gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"],
     ["groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"],
+    ["mistral", "https://api.mistral.ai/v1", "mistral-small-latest"],
   ];
   it.each(cases)("%s has its base URL and default model", (preset, baseUrl, model) => {
     expect(presetProvider(preset, "k")).toMatchObject({ baseUrl, model, apiKey: "k" });
     expect(presetProvider(preset, "k", "other/model").model).toBe("other/model");
+  });
+
+  it("needs a key for Mistral, from the file or CLIPY_MODEL_API_KEY", () => {
+    expect(errorOf(() => presetProvider("mistral")).message).toMatch(/Mistral needs an API key/);
+    const config = loadConfig({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json"), CLIPY_MODEL_PROVIDER: "mistral", CLIPY_MODEL_API_KEY: "ms-env" });
+    expect(config.modelPreset).toBe("mistral");
+    expect(config.model).toEqual({ baseUrl: "https://api.mistral.ai/v1", apiKey: "ms-env", model: "mistral-small-latest" });
+    // explainConfig knows Mistral has a default URL and model.
+    expect(explainConfig({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json"), CLIPY_MODEL_PROVIDER: "mistral" }).model).toEqual({
+      preset: "env:CLIPY_MODEL_PROVIDER", baseUrl: "default", model: "default", apiKey: null,
+    });
   });
 
   it("sends OpenRouter's attribution headers", () => {
