@@ -384,3 +384,41 @@ describe("a malformed file", () => {
     expect(readFileSync(file, "utf8")).toBe("{ broken");
   });
 });
+
+describe("a file with a byte order mark", () => {
+  it("loads a file that starts with a UTF-8 byte order mark", () => {
+    // Windows Notepad can save one.
+    writeConfig(`\uFEFF${JSON.stringify({ model: { preset: "openrouter", apiKey: "sk-or" }, transcription: { kind: "none" } })}`);
+    const config = loadConfig(env);
+    expect(config.modelPreset).toBe("openrouter");
+    expect(config.transcription).toEqual({ kind: "none" });
+  });
+
+  it("saves over a file that starts with a byte order mark", () => {
+    writeConfig(`\uFEFF${JSON.stringify({ model: { preset: "openrouter", apiKey: "sk-or" }, futureSetting: 1 })}`);
+    saveConfig({ transcription: { kind: "none" } }, env);
+    const text = readFileSync(file, "utf8");
+    expect(text.startsWith("\uFEFF")).toBe(false);
+    expect(JSON.parse(text)).toEqual({
+      version: 1,
+      model: { preset: "openrouter", apiKey: "sk-or" },
+      transcription: { kind: "none" },
+      futureSetting: 1,
+    });
+  });
+
+  it("gives the same error position with or without a byte order mark", () => {
+    const broken = '{\n  "model": { "preset": "openai", "apiKey": "sk-secret-123" ,, }\n}';
+    writeConfig(broken);
+    const plain = errorOf(() => loadConfig(env)).message;
+    writeFileSync(file, `\uFEFF${broken}`); // writeConfig would refuse to save over the broken file
+    const withBom = errorOf(() => loadConfig(env)).message;
+    expect(withBom).toMatch(/not valid JSON at line 2, column \d+/);
+    expect(withBom).toBe(plain);
+    expect(withBom).not.toContain("sk-secret-123");
+
+    // On the first line the mark is not counted as a column either.
+    writeFileSync(file, '\uFEFF{ "version": 1,, }');
+    expect(errorOf(() => loadConfig(env)).message).toMatch(/not valid JSON at line 1, column 16\./);
+  });
+});
