@@ -33,10 +33,18 @@ const RESPONSE_SCHEMA = {
   required: ["segments"],
 };
 
-/** Seconds as a number, or "SS", "MM:SS", "HH:MM:SS(.ms)" strings the model sometimes writes. */
+/**
+ * Seconds as a number, or "SS", "MM:SS", "HH:MM:SS(.ms)" strings the model
+ * sometimes writes. A blank string or a blank part ("1:", ":30") is rejected,
+ * as the Rust port does, rather than read as 0.
+ */
 const Seconds = z.preprocess((v) => {
   if (typeof v !== "string") return v;
-  const parts = v.trim().replace(/s$/, "").split(":").map(Number);
+  const parts = v
+    .trim()
+    .replace(/s$/, "")
+    .split(":")
+    .map((p) => (p.trim() === "" ? NaN : Number(p)));
   if (parts.length === 0 || parts.length > 3 || parts.some((p) => !Number.isFinite(p))) return v;
   return parts.reduce((acc, p) => acc * 60 + p, 0);
 }, z.number().finite().nonnegative());

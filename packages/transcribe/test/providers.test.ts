@@ -477,6 +477,30 @@ describe("gemini", () => {
     await expectSafeError(p, "gemini", 404);
     expect(((await p.catch((e: Error) => e)) as Error).message).toMatch(/endpoint or model was not found, check the base URL and model name$/);
   });
+
+  describe("time strings with an empty part", () => {
+    const parse = (start: unknown) => GeminiTranscript.safeParse({ segments: [{ start, end: 2, text: "x" }] });
+
+    // The Rust port (`seconds` in clipy-local-stt) rejects all of these; Number("") would read them as 0.
+    for (const blank of ["", " ", "s", "1:", ":30", " : ", "1::5", "1: :5", "::"]) {
+      it(`rejects ${JSON.stringify(blank)}`, () => {
+        expect(parse(blank).success).toBe(false);
+      });
+    }
+
+    it("still reads the valid forms", () => {
+      const start = (v: unknown) => {
+        const r = parse(v);
+        return r.success ? r.data.segments[0].start : null;
+      };
+      expect(start(12)).toBe(12);
+      expect(start("12.5s")).toBe(12.5);
+      expect(start("1:02.5")).toBe(62.5);
+      expect(start("01:00:00")).toBe(3600);
+      expect(start(" 3 ")).toBe(3);
+      expect(start("1: 05")).toBe(65);
+    });
+  });
 });
 
 describe("network failures", () => {
