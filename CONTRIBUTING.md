@@ -133,7 +133,7 @@ macOS, so it stops on other systems. On Windows, CI only compiles the app
 - Keep each pull request to one change. Say what it does and how you tested
   it. Screenshots or a short recording help for anything visible.
 - CI runs the package tests on Linux, the desktop tests on macOS, and a
-  compile check on Windows. Run the relevant
+  compile check plus the Rust library tests on Windows. Run the relevant
   ones locally first.
 - Keep the privacy promise: with no model provider and on-device
   transcription, nothing leaves the machine. A change that sends data
