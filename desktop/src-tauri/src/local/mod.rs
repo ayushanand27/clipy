@@ -3194,6 +3194,7 @@ mod tests {
         assert_eq!(recording_time(3_661_234), "01:01:01.234");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "uses AVFoundation and an explicitly supplied safe MP4, without speech or network"]
     fn native_frames_to_arec() {
@@ -3291,6 +3292,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "uses AVFoundation and an explicitly supplied safe MP4"]
     fn native_frames_partial_batch_keeps_successes() {
@@ -3382,6 +3384,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "uses Apple on-device speech and a supplied safe local MP4"]
     fn native_media_to_arec() {
