@@ -8,7 +8,7 @@
  *
  * | Env var | Overrides |
  * |---|---|
- * | `CLIPY_MODEL_PROVIDER` | `model.preset` (openrouter, openai, gemini, groq, ollama, lmstudio, custom) |
+ * | `CLIPY_MODEL_PROVIDER` | `model.preset` (openrouter, openai, gemini, groq, mistral, ollama, lmstudio, custom) |
  * | `CLIPY_MODEL_BASE_URL` | `model.baseUrl` |
  * | `CLIPY_MODEL_API_KEY` | `model.apiKey` |
  * | `CLIPY_MODEL` | `model.model` |

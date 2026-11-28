@@ -56,6 +56,7 @@ const PROVIDERS: ProviderPreset[] = [
   { value: "openai", name: "OpenAI", key: "required", defaultModel: "gpt-4.1-mini", defaultUrl: "https://api.openai.com/v1", url: false },
   { value: "gemini", name: "Gemini", key: "required", defaultModel: "gemini-2.5-flash", defaultUrl: "https://generativelanguage.googleapis.com/v1beta/openai", url: false },
   { value: "groq", name: "Groq", key: "required", defaultModel: "llama-3.3-70b-versatile", defaultUrl: "https://api.groq.com/openai/v1", url: false },
+  { value: "mistral", name: "Mistral", key: "required", defaultModel: "mistral-small-latest", defaultUrl: "https://api.mistral.ai/v1", url: false },
   { value: "ollama", name: "Ollama", key: "none", defaultModel: "", defaultUrl: "http://127.0.0.1:11434/v1", url: true },
   { value: "lmstudio", name: "LM Studio", key: "none", defaultModel: "", defaultUrl: "http://127.0.0.1:1234/v1", url: true },
   { value: "custom", labelKey: "local.settings.moments.customUrl", key: "optional", defaultModel: "", defaultUrl: "", url: true },

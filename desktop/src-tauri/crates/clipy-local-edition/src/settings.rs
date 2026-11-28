@@ -63,6 +63,8 @@ pub enum ModelPreset {
     Gemini,
     #[serde(rename = "groq")]
     Groq,
+    #[serde(rename = "mistral")]
+    Mistral,
     #[serde(rename = "ollama")]
     Ollama,
     #[serde(rename = "lmstudio")]
@@ -80,6 +82,7 @@ impl ModelPreset {
             ModelPreset::OpenAi => Preset::OpenAi,
             ModelPreset::Gemini => Preset::Gemini,
             ModelPreset::Groq => Preset::Groq,
+            ModelPreset::Mistral => Preset::Mistral,
             ModelPreset::Ollama => Preset::Ollama,
             ModelPreset::LmStudio => Preset::LmStudio,
             ModelPreset::Custom => Preset::Custom,
@@ -1132,6 +1135,7 @@ mod tests {
             (ModelPreset::OpenAi, "openai"),
             (ModelPreset::Gemini, "gemini"),
             (ModelPreset::Groq, "groq"),
+            (ModelPreset::Mistral, "mistral"),
             (ModelPreset::Ollama, "ollama"),
             (ModelPreset::LmStudio, "lmstudio"),
             (ModelPreset::Custom, "custom"),

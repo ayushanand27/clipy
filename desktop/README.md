@@ -141,7 +141,7 @@ Everything, unless you choose otherwise in Settings:
 | Choice | What leaves your machine |
 |---|---|
 | No model provider, on-device transcription | Nothing. |
-| A model provider for spoken moments (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked and a bounded sample of pointer and key events go to that provider. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`). |
+| A model provider for spoken moments (OpenRouter, OpenAI, Gemini, Groq, Mistral or a custom URL) | The transcript text, the labels of what you clicked and a bounded sample of pointer and key events go to that provider. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`). |
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider. |
 
