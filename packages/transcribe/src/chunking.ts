@@ -17,8 +17,9 @@ export interface SilenceSpan {
   endSec: number;
 }
 
-const START_RE = /silence_start:\s*(-?[0-9.]+)/;
-const END_RE = /silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)/;
+// ffmpeg prints times with %g, so a value under 0.0001 has an exponent (`6.25e-05`).
+const START_RE = /silence_start:\s*(-?[0-9.]+(?:[eE][-+]?[0-9]+)?)/;
+const END_RE = /silence_end:\s*([0-9.]+(?:[eE][-+]?[0-9]+)?)\s*\|\s*silence_duration:\s*([0-9.]+(?:[eE][-+]?[0-9]+)?)/;
 
 /**
  * Parse ffmpeg `silencedetect` stderr. A silence still open at the end of the
