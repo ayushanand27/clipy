@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-shell";
 import { Icon, InlineSelect, Notice, SectionTitle, SettingRow } from "../components/recorder/ui";
 import { LOCAL_PROJECT_URL } from "../lib/edition";
 import { useLanguageChoice } from "../lib/i18n";
-import { useDesktopT } from "../lib/messages";
+import { useDesktopT, type DesktopT } from "../lib/messages";
 import { deviceName, isWindows } from "../lib/platform";
 import { formatBytes } from "../vendor/i18n/format";
 import {
@@ -29,13 +29,15 @@ import {
  *
  * API keys are typed into password fields, sent once to Rust and never read
  * back: after a save the field shows "Saved" with a Replace button.
+ *
+ * Words come from the `local.settings` messages; product names (OpenAI,
+ * Groq...) stay as they are in every language.
  */
 
 const FULL_CLIPY_URL = "https://clipy.online/download";
 
-interface ProviderPreset {
+type ProviderPreset = {
   value: ModelPreset;
-  label: string;
   /** Needs a key to run. */
   key: "required" | "optional" | "none";
   /** Shown as the model field's placeholder; empty means the user must type one. */
@@ -44,47 +46,58 @@ interface ProviderPreset {
   defaultUrl: string;
   /** The URL field is offered (always for custom, to point at another host for the rest). */
   url: boolean;
-}
+} & ({ /** A product name. */ name: string } | { /** A message key, for the presets that are words. */ labelKey: string });
 
 // Same presets and defaults as the CLI (packages/config/src/presets.ts),
 // so the app and `clipy-local` agree.
 const PROVIDERS: ProviderPreset[] = [
-  { value: "none", label: "Rules only", key: "none", defaultModel: "", defaultUrl: "", url: false },
-  { value: "openrouter", label: "OpenRouter", key: "required", defaultModel: "google/gemini-3.1-flash-lite", defaultUrl: "https://openrouter.ai/api/v1", url: false },
-  { value: "openai", label: "OpenAI", key: "required", defaultModel: "gpt-4.1-mini", defaultUrl: "https://api.openai.com/v1", url: false },
-  { value: "gemini", label: "Gemini", key: "required", defaultModel: "gemini-2.5-flash", defaultUrl: "https://generativelanguage.googleapis.com/v1beta/openai", url: false },
-  { value: "groq", label: "Groq", key: "required", defaultModel: "llama-3.3-70b-versatile", defaultUrl: "https://api.groq.com/openai/v1", url: false },
-  { value: "ollama", label: "Ollama", key: "none", defaultModel: "", defaultUrl: "http://127.0.0.1:11434/v1", url: true },
-  { value: "lmstudio", label: "LM Studio", key: "none", defaultModel: "", defaultUrl: "http://127.0.0.1:1234/v1", url: true },
-  { value: "custom", label: "Custom URL", key: "optional", defaultModel: "", defaultUrl: "", url: true },
+  { value: "none", labelKey: "local.settings.moments.rulesOnly", key: "none", defaultModel: "", defaultUrl: "", url: false },
+  { value: "openrouter", name: "OpenRouter", key: "required", defaultModel: "google/gemini-3.1-flash-lite", defaultUrl: "https://openrouter.ai/api/v1", url: false },
+  { value: "openai", name: "OpenAI", key: "required", defaultModel: "gpt-4.1-mini", defaultUrl: "https://api.openai.com/v1", url: false },
+  { value: "gemini", name: "Gemini", key: "required", defaultModel: "gemini-2.5-flash", defaultUrl: "https://generativelanguage.googleapis.com/v1beta/openai", url: false },
+  { value: "groq", name: "Groq", key: "required", defaultModel: "llama-3.3-70b-versatile", defaultUrl: "https://api.groq.com/openai/v1", url: false },
+  { value: "ollama", name: "Ollama", key: "none", defaultModel: "", defaultUrl: "http://127.0.0.1:11434/v1", url: true },
+  { value: "lmstudio", name: "LM Studio", key: "none", defaultModel: "", defaultUrl: "http://127.0.0.1:1234/v1", url: true },
+  { value: "custom", labelKey: "local.settings.moments.customUrl", key: "optional", defaultModel: "", defaultUrl: "", url: true },
 ];
+
+function presetLabel(preset: ProviderPreset, t: DesktopT): string {
+  return "name" in preset ? preset.name : t(preset.labelKey);
+}
 
 /** The transcription picker's value: a kind, or a downloadable model. */
 type TranscriptionChoice = Exclude<TranscriptionKind, "local"> | `local:${LocalModelId}`;
 
 interface TranscriptionOption {
   value: TranscriptionChoice;
-  label: string;
+  /** Message key; the keyed ones get `provider` as a value. */
+  labelKey: string;
   /** Name in the privacy line and key field; empty for on-device choices. */
   provider: string;
 }
 
 const MAC_TRANSCRIPTION: TranscriptionOption[] = [
-  { value: "apple", label: "On this Mac (Apple Speech)", provider: "" },
+  { value: "apple", labelKey: "local.settings.transcription.appleSpeech", provider: "" },
 ];
 
+const YOUR_KEY = "local.settings.transcription.yourKey";
+
 const WINDOWS_TRANSCRIPTION: TranscriptionOption[] = [
-  { value: "local:english-fast", label: "English, fast (download, about 104 MB)", provider: "" },
-  { value: "local:multilingual", label: "All languages (download, about 161 MB)", provider: "" },
-  { value: "openai", label: "OpenAI (your key)", provider: "OpenAI" },
-  { value: "groq", label: "Groq (your key)", provider: "Groq" },
-  { value: "deepgram", label: "Deepgram (your key)", provider: "Deepgram" },
-  { value: "assemblyai", label: "AssemblyAI (your key)", provider: "AssemblyAI" },
-  { value: "elevenlabs", label: "ElevenLabs (your key)", provider: "ElevenLabs" },
-  { value: "gemini", label: "Gemini (your key)", provider: "Gemini" },
+  { value: "local:english-fast", labelKey: "local.settings.transcription.englishFast", provider: "" },
+  { value: "local:multilingual", labelKey: "local.settings.transcription.multilingual", provider: "" },
+  { value: "openai", labelKey: YOUR_KEY, provider: "OpenAI" },
+  { value: "groq", labelKey: YOUR_KEY, provider: "Groq" },
+  { value: "deepgram", labelKey: YOUR_KEY, provider: "Deepgram" },
+  { value: "assemblyai", labelKey: YOUR_KEY, provider: "AssemblyAI" },
+  { value: "elevenlabs", labelKey: YOUR_KEY, provider: "ElevenLabs" },
+  { value: "gemini", labelKey: YOUR_KEY, provider: "Gemini" },
 ];
 
 const TRANSCRIPTION_OPTIONS = isWindows ? WINDOWS_TRANSCRIPTION : MAC_TRANSCRIPTION;
+
+function transcriptionLabel(option: TranscriptionOption, t: DesktopT): string {
+  return t(option.labelKey, { provider: option.provider });
+}
 
 function choiceOf(settings: LocalSettingsDto["transcription"]): TranscriptionChoice {
   if (settings.kind === "local") return `local:${settings.localModel ?? "english-fast"}`;
@@ -127,15 +140,16 @@ function KeyField({
   onReplace: (replacing: boolean) => void;
   optional?: boolean;
 }) {
+  const t = useDesktopT();
   if (hasKey && !replacing) {
     return (
       <div className="flex items-center gap-2">
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px] text-ink-secondary">
           <Icon name="check" size={14} className="shrink-0 text-status-ok" />
-          {`${label} saved`}
+          {t("local.settings.key.saved", { label })}
         </span>
         <button type="button" className={SMALL_BUTTON} onClick={() => onReplace(true)}>
-          Replace
+          {t("local.settings.key.replace")}
         </button>
       </div>
     );
@@ -147,7 +161,7 @@ function KeyField({
         autoComplete="off"
         spellCheck={false}
         aria-label={label}
-        placeholder={optional ? `${label} (optional)` : label}
+        placeholder={optional ? t("local.settings.key.optional", { label }) : label}
         value={draft}
         onChange={(event) => onDraft(event.target.value)}
         className={FIELD}
@@ -155,9 +169,9 @@ function KeyField({
       {hasKey && (
         <div className="flex items-center gap-3 text-[12px]">
           <button type="button" className="font-medium text-sheet-link hover:underline" onClick={() => { onDraft(""); onReplace(false); }}>
-            Keep the saved key
+            {t("local.settings.key.keepSaved")}
           </button>
-          <span className="text-ink-secondary">Leave empty and save to remove it.</span>
+          <span className="text-ink-secondary">{t("local.settings.key.removeHint")}</span>
         </div>
       )}
     </div>
@@ -165,6 +179,7 @@ function KeyField({
 }
 
 function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDto; onSaved: (next: LocalSettingsDto) => void }) {
+  const t = useDesktopT();
   const stored = settings.model;
   const [preset, setPreset] = useState<ModelPreset>(stored.preset);
   const [model, setModel] = useState(stored.model ?? "");
@@ -210,7 +225,13 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
       setKeyDraft("");
       setReplacingKey(false);
       onSaved(next);
-      setMessage({ tone: "ok", text: preset === "none" ? "Saved. Moments come from rules only." : `Saved. ${info.label} picks spoken cues from the next recording.` });
+      setMessage({
+        tone: "ok",
+        text:
+          preset === "none"
+            ? t("local.settings.moments.savedRules")
+            : t("local.settings.moments.savedProvider", { provider: presetLabel(info, t) }),
+      });
     } catch (err) {
       setMessage({ tone: "error", text: String(err) });
     } finally {
@@ -220,21 +241,21 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
 
   return (
     <SettingRow
-      title="Moment selection"
-      subtitle="Rules pick moments from your clicks, Flare and drawing. A model can also pick the moments you point out while talking."
+      title={t("local.settings.moments.title")}
+      subtitle={t("local.settings.moments.subtitle")}
       trailing={
         <InlineSelect<ModelPreset>
-          ariaLabel="Moment selection"
+          ariaLabel={t("local.settings.moments.title")}
           value={preset}
           onChange={choose}
-          items={PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
+          items={PROVIDERS.map((p) => ({ value: p.value, label: presetLabel(p, t) }))}
         />
       }
     >
       <div className="space-y-2">
         {preset !== "none" && info.key !== "none" && (
           <KeyField
-            label="API key"
+            label={t("local.settings.moments.apiKey")}
             hasKey={hasKey}
             draft={keyDraft}
             replacing={replacingKey}
@@ -247,8 +268,12 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
           <input
             type="text"
             spellCheck={false}
-            aria-label="Model"
-            placeholder={info.defaultModel ? `Model (default ${info.defaultModel})` : "Model name"}
+            aria-label={t("local.settings.moments.model")}
+            placeholder={
+              info.defaultModel
+                ? t("local.settings.moments.modelDefault", { model: info.defaultModel })
+                : t("local.settings.moments.modelName")
+            }
             value={model}
             onChange={(event) => setModel(event.target.value)}
             className={FIELD}
@@ -258,8 +283,12 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
           <input
             type="url"
             spellCheck={false}
-            aria-label="Base URL"
-            placeholder={info.defaultUrl ? `Base URL (default ${info.defaultUrl})` : "Base URL, for example http://127.0.0.1:8080/v1"}
+            aria-label={t("local.settings.moments.baseUrl")}
+            placeholder={
+              info.defaultUrl
+                ? t("local.settings.moments.baseUrlDefault", { url: info.defaultUrl })
+                : t("local.settings.moments.baseUrlExample", { url: "http://127.0.0.1:8080/v1" })
+            }
             value={baseUrl}
             onChange={(event) => setBaseUrl(event.target.value)}
             className={FIELD}
@@ -272,7 +301,7 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
             </span>
           )}
           <button type="button" className={SAVE_BUTTON} disabled={saving} onClick={() => void save()}>
-            {saving ? "Saving…" : "Save"}
+            {saving ? t("local.settings.saving") : t("local.settings.save")}
           </button>
         </div>
       </div>
@@ -290,12 +319,13 @@ function ModelDownload({
   onDownload: () => void;
 }) {
   const { locale } = useLanguageChoice();
+  const t = useDesktopT();
   if (!status) return null;
   if (status.installed) {
     return (
       <p className="flex items-center gap-1.5 text-[13px] text-ink-secondary">
         <Icon name="check" size={14} className="shrink-0 text-status-ok" />
-        {`Downloaded. Transcribes on this ${deviceName}.`}
+        {t("local.settings.download.installed", { device: deviceName })}
       </p>
     );
   }
@@ -307,10 +337,10 @@ function ModelDownload({
     // Before the first bytes arrive, "0 byte of 100 MB" reads oddly: show the size alone.
     const line =
       progress?.stage === "verifying"
-        ? "Checking the download…"
+        ? t("local.settings.download.checking")
         : received > 0
-          ? `Downloading ${formatBytes(locale, received)} of ${formatBytes(locale, total)}`
-          : `Downloading ${formatBytes(locale, total)}…`;
+          ? t("local.settings.download.progress", { received: formatBytes(locale, received), total: formatBytes(locale, total) })
+          : t("local.settings.download.starting", { total: formatBytes(locale, total) });
     return (
       <div className="space-y-1.5" role="status">
         <div className="h-1.5 overflow-hidden rounded-full bg-row">
@@ -325,16 +355,19 @@ function ModelDownload({
   return (
     <div className="flex items-center gap-2">
       <span className="min-w-0 flex-1 text-[13px] text-ink-secondary">
-        {progress?.stage === "failed" && progress.error ? progress.error : `Not downloaded yet (${formatBytes(locale, status.sizeBytes)}).`}
+        {progress?.stage === "failed" && progress.error
+          ? progress.error
+          : t("local.settings.download.notDownloaded", { size: formatBytes(locale, status.sizeBytes) })}
       </span>
       <button type="button" className={SAVE_BUTTON} onClick={onDownload}>
-        Download
+        {t("local.settings.download.button")}
       </button>
     </div>
   );
 }
 
 function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDto; onSaved: (next: LocalSettingsDto) => void }) {
+  const t = useDesktopT();
   const stored = settings.transcription;
   const [choice, setChoice] = useState<TranscriptionChoice>(choiceOf(stored));
   const [model, setModel] = useState(stored.model ?? "");
@@ -398,7 +431,7 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
       setKeyDraft("");
       setReplacingKey(false);
       onSaved(next);
-      setMessage({ tone: "ok", text: "Saved. Used from the next recording." });
+      setMessage({ tone: "ok", text: t("local.settings.transcription.saved") });
     } catch (err) {
       setMessage({ tone: "error", text: String(err) });
     } finally {
@@ -420,27 +453,27 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
   if (!isWindows) {
     return (
       <SettingRow
-        title="Transcription"
-        subtitle="On this Mac with Apple Speech, while you record. The audio never leaves this Mac."
+        title={t("local.settings.transcription.title")}
+        subtitle={t("local.settings.transcription.subtitleMac")}
       />
     );
   }
 
   return (
     <SettingRow
-      title="Transcription"
-      subtitle="A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead."
+      title={t("local.settings.transcription.title")}
+      subtitle={t("local.settings.transcription.subtitleWindows")}
       trailing={
         <InlineSelect<TranscriptionChoice>
-          ariaLabel="Transcription"
+          ariaLabel={t("local.settings.transcription.title")}
           value={choice}
           onChange={choose}
-          items={TRANSCRIPTION_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+          items={TRANSCRIPTION_OPTIONS.map((o) => ({ value: o.value, label: transcriptionLabel(o, t) }))}
         />
       }
     >
       <div className="space-y-2">
-        <p className="text-[13px] font-medium text-ink-text">{option.label}</p>
+        <p className="text-[13px] font-medium text-ink-text">{transcriptionLabel(option, t)}</p>
         {kind === "local" && localModel && (
           <ModelDownload
             status={models.find((m) => m.id === localModel)}
@@ -450,7 +483,7 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
         )}
         {keyed && (
           <KeyField
-            label={`${option.provider} API key`}
+            label={t("local.settings.transcription.keyLabel", { provider: option.provider })}
             hasKey={hasKey}
             draft={keyDraft}
             replacing={replacingKey}
@@ -462,8 +495,8 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
           <input
             type="text"
             spellCheck={false}
-            aria-label="Transcription model"
-            placeholder="Model (optional, the provider's default otherwise)"
+            aria-label={t("local.settings.transcription.model")}
+            placeholder={t("local.settings.transcription.modelPlaceholder")}
             value={model}
             onChange={(event) => setModel(event.target.value)}
             className={FIELD}
@@ -476,7 +509,7 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
             </span>
           )}
           <button type="button" className={SAVE_BUTTON} disabled={saving || !dirty} onClick={() => void save()}>
-            {saving ? "Saving…" : "Save"}
+            {saving ? t("local.settings.saving") : t("local.settings.save")}
           </button>
         </div>
       </div>
@@ -519,25 +552,34 @@ export function LocalPreferences({ version, onWhatsNew }: { version: string | nu
 
   return (
     <>
-      <SectionTitle>AI and transcription</SectionTitle>
+      <SectionTitle>{t("local.settings.sectionTitle")}</SectionTitle>
       {settings ? (
         <>
           <ModelProviderSection settings={settings} onSaved={setSettings} />
           <TranscriptionSection settings={settings} onSaved={setSettings} />
         </>
       ) : (
-        <p className="px-5 py-3 text-[12px] text-ink-secondary">{loadError ?? "Loading settings…"}</p>
+        <p className="px-5 py-3 text-[12px] text-ink-secondary">{loadError ?? t("local.settings.loading")}</p>
       )}
       <div className="px-5 pt-3">
         <Notice tone="info">
-          {`With no model provider and ${isWindows ? "a downloaded transcription model" : "Apple Speech"}, nothing leaves this ${deviceName}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.`}
+          {t(isWindows ? "local.settings.privacyWindows" : "local.settings.privacyMac", { device: deviceName })}
         </Notice>
       </div>
 
-      <SectionTitle>About</SectionTitle>
-      <LinkRow label="Clipy Local" hint={appVersion ? `Version ${appVersion} · source and setup notes` : "Source and setup notes"} onClick={() => openUrl(LOCAL_PROJECT_URL)} />
-      <LinkRow label="What's new" hint="New features, and a place to try each one" onClick={onWhatsNew} />
-      <LinkRow label="Releases" hint="New versions of Clipy Local" onClick={() => openUrl(`${LOCAL_PROJECT_URL}/releases`)} />
+      <SectionTitle>{t("local.settings.about.title")}</SectionTitle>
+      <LinkRow
+        label="Clipy Local"
+        hint={appVersion ? t("local.settings.about.version", { version: appVersion }) : t("local.settings.about.source")}
+        onClick={() => openUrl(LOCAL_PROJECT_URL)}
+      />
+      <LinkRow label={t("local.settings.about.whatsNew")} hint={t("local.settings.about.whatsNewHint")} onClick={onWhatsNew} />
+      <LinkRow
+        label={t("local.settings.about.releases")}
+        // The catalog says "Clipy"; the local edition's brand swap makes it "Clipy Local".
+        hint={t("local.settings.about.releasesHint")}
+        onClick={() => openUrl(`${LOCAL_PROJECT_URL}/releases`)}
+      />
       <p className="px-5 pt-3 text-[12px] leading-snug text-ink-secondary">
         {/* The full app's name is a value, so the local edition's brand swap leaves it as Clipy. */}
         {t("local.fullApp.pitch", { fullApp: "Clipy" })}{" "}
