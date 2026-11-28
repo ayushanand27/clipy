@@ -206,6 +206,19 @@ async fn retries_invalid_output_then_reports_it() {
 }
 
 #[tokio::test]
+async fn accepts_prose_before_the_fenced_json() {
+    let answer = format!("Here are the moments:\n```json\n{GOOD}\n```");
+    let server = serve(move |_| Reply::completion(&answer)).await;
+    let plan = plan_with_provider(&input(), &config(&server.base_url))
+        .await
+        .unwrap();
+    assert_eq!(plan.planner, Planner::RulesAndModel);
+    assert_eq!(plan.moments.len(), 1);
+    assert_eq!(plan.moments[0].timestamp_ms, 1000);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn times_out_each_attempt() {
     let server = serve(|_| Reply {
         delay: Duration::from_secs(3),
