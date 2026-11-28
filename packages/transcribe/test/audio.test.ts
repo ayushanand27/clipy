@@ -75,17 +75,23 @@ describe.runIf(hasFfmpeg)("detectSilences", () => {
 
 describe.runIf(hasFfmpeg)("transcribe with transcription off", () => {
   it("returns no segments and one gap over the file, and cleans up its temp folder", async () => {
-    const prevTmp = process.env.TMPDIR;
+    // os.tmpdir() reads TMPDIR on Linux and macOS, but TEMP and then TMP on
+    // Windows, so point all three at the scratch folder.
+    const tmpVars = ["TMPDIR", "TEMP", "TMP"] as const;
+    const prevTmp = tmpVars.map((name) => process.env[name]);
     const scratch = tempDir();
-    process.env.TMPDIR = scratch;
+    for (const name of tmpVars) process.env[name] = scratch;
     const stages: string[] = [];
     let r;
     try {
       expect(tmpdir()).toBe(scratch);
       r = await transcribe(video, { kind: "none" }, { onProgress: (p) => stages.push(p.stage) });
     } finally {
-      if (prevTmp === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = prevTmp;
+      tmpVars.forEach((name, i) => {
+        const prev = prevTmp[i];
+        if (prev === undefined) delete process.env[name];
+        else process.env[name] = prev;
+      });
     }
     expect(r.segments).toEqual([]);
     expect(r.engine).toBe("none");
