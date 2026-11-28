@@ -69,10 +69,13 @@ clipy speech install                 # about 35 MB
   plugin never adds `--sync` unless you ask for it.
 - What the plugin downloads, and from where: when the Clipy CLI is not
   installed, `npx -y @clipy/cli@0.21.0` fetches that exact version from the
-  npm registry. The first YouTube or Loom import fetches Clipy's own copy of
-  yt-dlp from yt-dlp's GitHub releases into `~/.clipy/bin`. The first `--local`
-  import asks before it downloads the speech model (GitHub or Hugging Face,
-  from the sherpa-onnx project) and the engine that runs it.
+  npm registry. The first YouTube import fetches Clipy's own copy of yt-dlp
+  from yt-dlp's nightly builds on GitHub (`yt-dlp/yt-dlp-nightly-builds`) into
+  `~/.clipy/bin`, unless yt-dlp is already on your `PATH`, and refreshes that
+  copy when it is more than a week old. A Loom import needs yt-dlp only with
+  `--sync`, when Clipy asks for frames. The first `--local` import asks before
+  it downloads the speech model (GitHub or Hugging Face, from the sherpa-onnx
+  project) and the engine that runs it.
 
 ## Codex, Cursor and other agents
 
