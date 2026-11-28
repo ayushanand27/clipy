@@ -210,8 +210,9 @@ jobs:
           pnpm run build
 
       # The window's own Vitest suite (desktop/src), which no other job runs.
+      # --if-present: the test script arrives with the Vitest setup (issue-30).
       - name: Window tests
-        run: pnpm test
+        run: pnpm run --if-present test
 
       # Two encoder tests check their output with ffprobe.
       - name: Install ffprobe
@@ -301,7 +302,7 @@ jobs:
       - run: pnpm tauri:icon
       - run: pnpm run build
       - name: Window tests
-        run: pnpm test
+        run: pnpm run --if-present test
 
       # tauri-build resolves bundle resources in build.rs, so the FFmpeg DLLs
       # and the segmentation runtime must be staged before cargo runs.
