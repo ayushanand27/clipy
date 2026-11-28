@@ -46,9 +46,38 @@ export const PROVIDER_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
  */
 export const PROVIDER_ANSWER_WAIT_MS = 20 * 60 * 1000;
 
+/**
+ * Longest wait before the one retry after a 429 or 503, whatever the
+ * provider's Retry-After asks for. Long enough for a per-minute rate limit to
+ * reset, short enough that a recording is not held up for minutes.
+ */
+export const RETRY_AFTER_CAP_MS = 30 * 1000;
+
+/** The wait when a 429 or 503 has no Retry-After, or one that cannot be read. */
+export const RETRY_AFTER_DEFAULT_MS = 1000;
+
+/** Statuses that mean "try again shortly": retried once, after Retry-After. */
+const RETRY_STATUSES = new Set([429, 503]);
+
 export interface RequestTiming {
   idleMs?: number;
   answerWaitMs?: number;
+  /** Cap on the wait before retrying a 429 or 503 (default RETRY_AFTER_CAP_MS). */
+  retryAfterCapMs?: number;
+}
+
+/**
+ * Milliseconds to wait for a Retry-After header: whole seconds ("120") or an
+ * HTTP date, never less than 0 or more than `capMs`. Missing or unreadable
+ * values wait RETRY_AFTER_DEFAULT_MS.
+ */
+export function retryAfterMs(header: string | null, nowMs: number, capMs: number): number {
+  const v = header?.trim() ?? "";
+  let ms: number;
+  if (/^\d+$/.test(v)) ms = Number(v) * 1000;
+  else if (/[a-z]/i.test(v) && Number.isFinite(Date.parse(v))) ms = Date.parse(v) - nowMs;
+  else ms = RETRY_AFTER_DEFAULT_MS;
+  return Math.min(Math.max(ms, 0), capMs);
 }
 
 /** Upload slice: progress is counted per slice handed to the connection. */
@@ -73,7 +102,35 @@ async function bodyBytes(url: string, init: RequestInit): Promise<{ bytes: Uint8
   return { bytes: new Uint8Array(await r.arrayBuffer()), contentType: r.headers.get("content-type") };
 }
 
+/** Drain a body without reading it into any message. */
+async function discard(res: Response): Promise<void> {
+  await res.body?.cancel().catch(() => undefined);
+}
+
+/**
+ * Send the request; on a 429 or 503 wait for Retry-After (capped) and send it
+ * once more. Any non-2xx answer left after that is a ProviderError with its
+ * status. The abort signal cancels the wait.
+ */
 async function send(provider: string, url: string, init: RequestInit, signal: AbortSignal | undefined, timing: RequestTiming): Promise<Sent> {
+  let sent = await sendOnce(provider, url, init, signal, timing);
+  if (RETRY_STATUSES.has(sent.res.status)) {
+    sent.done();
+    const wait = retryAfterMs(sent.res.headers.get("retry-after"), Date.now(), timing.retryAfterCapMs ?? RETRY_AFTER_CAP_MS);
+    await discard(sent.res);
+    await sleep(wait, signal);
+    sent = await sendOnce(provider, url, init, signal, timing);
+  }
+  if (!sent.res.ok) {
+    sent.done();
+    await discard(sent.res);
+    throw new ProviderError(provider, sent.res.status);
+  }
+  return sent;
+}
+
+/** One attempt: the answer whatever its status, with the clocks still running. */
+async function sendOnce(provider: string, url: string, init: RequestInit, signal: AbortSignal | undefined, timing: RequestTiming): Promise<Sent> {
   const idleMs = timing.idleMs ?? PROVIDER_IDLE_TIMEOUT_MS;
   const answerWaitMs = timing.answerWaitMs ?? PROVIDER_ANSWER_WAIT_MS;
   const clock = new AbortController();
@@ -131,21 +188,16 @@ async function send(provider: string, url: string, init: RequestInit, signal: Ab
     const code = (err as { cause?: { code?: string } }).cause?.code;
     throw new ProviderError(provider, undefined, code ? `network error (${code})` : "the provider could not be reached");
   }
-  if (!res.ok) {
-    done();
-    // Drain without reading the body into any message.
-    await res.body?.cancel().catch(() => undefined);
-    throw new ProviderError(provider, res.status);
-  }
   return { res, timeoutError, bump, done };
 }
 
 /**
  * fetch that turns network failures and non-2xx answers into a ProviderError.
- * Redirects are refused: requests carry the user's key in headers
- * (xi-api-key, x-goog-api-key, Authorization), and a redirect must not take
- * it to another host. Times out per `timing` until the answer starts; the
- * caller owns reading the body.
+ * A 429 or 503 is retried once, after Retry-After (see `send`). Redirects are
+ * refused: requests carry the user's key in headers (xi-api-key,
+ * x-goog-api-key, Authorization), and a redirect must not take it to another
+ * host. Times out per `timing` until the answer starts; the caller owns
+ * reading the body.
  */
 export async function request(provider: string, url: string, init: RequestInit, signal?: AbortSignal, timing: RequestTiming = {}): Promise<Response> {
   const sent = await send(provider, url, init, signal, timing);
