@@ -63,7 +63,7 @@ body:
       multiple: true
       options:
         - No model provider
-        - OpenRouter, OpenAI, Gemini or Groq
+        - OpenRouter, OpenAI, Gemini, Groq or Mistral
         - Ollama or LM Studio
         - On-device transcription
         - A transcription key
