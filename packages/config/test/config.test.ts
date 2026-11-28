@@ -491,6 +491,20 @@ describe("explainConfig", () => {
     expect(explainConfig(moved).transcription.model).toBeNull();
     expect(explainConfig({ ...moved, CLIPY_TRANSCRIBE_MODEL: "whisper" }).transcription.model).toBe("env:CLIPY_TRANSCRIBE_MODEL");
   });
+
+  it("credits a base URL alone with picking the kind when nothing is saved", () => {
+    const empty = { CLIPY_LOCAL_CONFIG: join(dir, "absent.json"), CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" };
+    expect(explainConfig(empty).transcription).toEqual({
+      kind: "env:CLIPY_TRANSCRIBE_BASE_URL", baseUrl: "env:CLIPY_TRANSCRIBE_BASE_URL", model: null, apiKey: null,
+    });
+  });
+
+  it("names the config file when a saved kind refuses the base URL", () => {
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-secret-123" } }, env);
+    const message = errorOf(() => explainConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" })).message;
+    expect(message).toContain(`(config file: ${file})`);
+    expect(message).not.toContain("dg-secret-123");
+  });
 });
 
 describe("saveConfig", () => {

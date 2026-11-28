@@ -259,6 +259,7 @@ function mergeTranscription(stored: StoredTranscription | undefined, env: NodeJS
     const chosen = (envKind || stored) ? draft.kind : undefined;
     if (!chosen) {
       draft = { kind: "openai-compatible" };
+      kindSource = "env:CLIPY_TRANSCRIBE_BASE_URL";
     } else if (!OPENAI_COMPATIBLE_KINDS.includes(chosen)) {
       // Never move audio for a saved Deepgram, local, ... setting to another server without being told to.
       const where = path ? ` (config file: ${path})` : "";
@@ -387,9 +388,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): LocalConfig {
  * provider are missing. Use loadConfig to validate the resolved settings.
  */
 export function explainConfig(env: NodeJS.ProcessEnv = process.env): ConfigExplanation {
-  const stored = readStored(configPath(env));
+  const path = configPath(env);
+  const stored = readStored(path);
   const model = mergeModel(stored.model, env);
-  const transcription = mergeTranscription(stored.transcription, env);
+  const transcription = mergeTranscription(stored.transcription, env, path);
   return { model: model.sources, transcription: transcription.sources, notes: [...model.notes, ...transcription.notes] };
 }
 
