@@ -2,8 +2,8 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson, sleep } from "./http.js";
-import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
-import type { AudioInput, EngineOutput } from "./common.js";
+import { clampSegments, groupWordsIntoSegments, toTimeline, wordJoinerFor } from "../chunking.js";
+import { languageCode, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com";
 
@@ -26,7 +26,7 @@ export interface AssemblyAILimits {
 
 export async function transcribeAssemblyAI(
   input: AudioInput,
-  config: { apiKey: string; model?: string; baseUrl?: string },
+  config: { apiKey: string; model?: string; baseUrl?: string; language?: string },
   limits: AssemblyAILimits = {},
 ): Promise<EngineOutput> {
   const provider = "assemblyai";
@@ -42,12 +42,18 @@ export async function transcribeAssemblyAI(
       joinUrl(base, "v2/upload"),
       { method: "POST", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: new Uint8Array(audio) },
       input.signal,
+      undefined,
+      // The upload is 0 to 0.2; polling the job takes it on from there.
+      { onUpload: uploadProgress(input, 0.2) },
     ),
   );
   if (!up.success) throw new ProviderError(provider, 200, "upload answer had no upload_url");
   input.onProgress?.(0.2);
 
-  const body: Record<string, unknown> = { audio_url: up.data.upload_url, language_detection: true };
+  // A given language replaces detection.
+  const body: Record<string, unknown> = config.language
+    ? { audio_url: up.data.upload_url, language_code: config.language }
+    : { audio_url: up.data.upload_url, language_detection: true };
   if (config.model) body.speech_models = [config.model];
   const created = Job.safeParse(
     await requestJson(
@@ -77,11 +83,16 @@ export async function transcribeAssemblyAI(
   const segments =
     job.utterances && job.utterances.length > 0
       ? job.utterances.map((u) => ({ start: u.start / 1000, end: u.end / 1000, text: u.text }))
-      : groupWordsIntoSegments((job.words ?? []).map((w) => ({ start: w.start / 1000, end: w.end / 1000, text: w.text })));
+      : groupWordsIntoSegments(
+          (job.words ?? []).map((w) => ({ start: w.start / 1000, end: w.end / 1000, text: w.text })),
+          // Japanese and Chinese come back with no spaces in the text.
+          wordJoinerFor(job.language_code),
+        );
   input.onProgress?.(1);
   return {
-    segments: toTimeline(segments),
-    language: job.language_code ?? undefined,
+    segments: toTimeline(clampSegments(segments, input.info.durationSec)),
+    // ISO 639-1, with a region for some English and German ("en_us", "de_ch").
+    language: languageCode(job.language_code) ?? config.language,
     engine: `assemblyai${config.model ? `:${config.model}` : ""}`,
     gaps: [],
   };

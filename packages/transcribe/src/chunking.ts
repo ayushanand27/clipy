@@ -17,8 +17,9 @@ export interface SilenceSpan {
   endSec: number;
 }
 
-const START_RE = /silence_start:\s*(-?[0-9.]+)/;
-const END_RE = /silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)/;
+// ffmpeg prints times with %g, so a value under 0.0001 has an exponent (`6.25e-05`).
+const START_RE = /silence_start:\s*(-?[0-9.]+(?:[eE][-+]?[0-9]+)?)/;
+const END_RE = /silence_end:\s*([0-9.]+(?:[eE][-+]?[0-9]+)?)\s*\|\s*silence_duration:\s*([0-9.]+(?:[eE][-+]?[0-9]+)?)/;
 
 /**
  * Parse ffmpeg `silencedetect` stderr. A silence still open at the end of the
@@ -160,6 +161,29 @@ export interface RelativeSegment {
   text: string;
 }
 
+/**
+ * Keep provider segments inside the audio they were made from: a start below
+ * 0 moves to 0 and an end past `durSec` moves back to `durSec`. A segment that
+ * lies wholly outside the audio (or only touches its edge) is dropped, and one
+ * whose times are not finite numbers too. Hosted providers can report times
+ * outside the audio (a Whisper server ending the last segment at its 30 s
+ * window, a segment starting at -0.2 s), and a segment that runs far past its
+ * piece would otherwise have its centre outside the piece and be lost when the
+ * pieces are merged.
+ */
+export function clampSegments(segments: RelativeSegment[], durSec: number): RelativeSegment[] {
+  const out: RelativeSegment[] = [];
+  for (const s of segments) {
+    if (!Number.isFinite(s.start) || !Number.isFinite(s.end)) continue;
+    const start = Math.max(0, s.start);
+    const end = Math.min(Math.max(s.end, s.start), durSec);
+    // Past the end, or a segment with length that clamping shrank to nothing.
+    if (end < start || (end === start && s.end > s.start)) continue;
+    out.push({ start, end, text: s.text });
+  }
+  return out;
+}
+
 export interface PieceResult {
   plan: ChunkPlan;
   segments: RelativeSegment[];
@@ -271,7 +295,30 @@ export interface TimedWord {
   text: string;
 }
 
-const SENTENCE_END = /[.!?。！？]["')\]]*$/;
+/**
+ * A word that ends a sentence: a full stop, ellipsis, ! or ? (ASCII or CJK),
+ * optionally followed by closing quotes or brackets, straight, curly or CJK.
+ * Kept in line with the desktop viewer's rule in `desktop/src/lib/transcriptLines.ts`.
+ */
+const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]*$/u;
+
+/**
+ * Languages written without spaces between words, as ISO 639-1, 639-2 and
+ * 639-3 codes (ElevenLabs answers "jpn", AssemblyAI "ja", Deepgram "ja" or
+ * "zh-CN"): Japanese, Chinese (Mandarin, Cantonese), Thai, Lao, Burmese and
+ * Khmer.
+ */
+const NO_SPACE_LANGUAGES = new Set(["ja", "jpn", "zh", "zho", "chi", "cmn", "yue", "th", "tha", "lo", "lao", "my", "mya", "bur", "km", "khm"]);
+
+/**
+ * The `joiner` for groupWordsIntoSegments given the language a provider
+ * reported: nothing for languages written without spaces, a space otherwise
+ * and when the language is unknown.
+ */
+export function wordJoinerFor(language: string | null | undefined): string {
+  const base = (language ?? "").trim().toLowerCase().split(/[-_]/)[0];
+  return NO_SPACE_LANGUAGES.has(base) ? "" : " ";
+}
 
 /**
  * Group words into readable segments: break at a sentence end once a segment

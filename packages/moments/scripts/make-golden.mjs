@@ -454,6 +454,47 @@ const cases = [];
   });
 }
 
+// 13. Heavy scrolling and typing without Control: above, only the flare
+// sample scrolls, and every key pressed is Control or a Control chord. Both
+// reach the model only as cursor context (scroll and key bursts), so the
+// request body is what this case holds the port to. There is no click, flare,
+// drawing or long hover: the scroll bursts alone are why the cursor context is
+// sent at all.
+{
+  const r = recorder().at(700, 450);
+  r.move(500, 700, 450);
+  r.scroll(1000, 3000, 700, 450, 4); // down
+  r.scroll(3900, 4500, 700, 450, -10); // 900 ms after the last one: the same burst, still down overall
+  for (let t = 5401; t <= 6401; t += 50) r.events.push({ kind: "scroll", time_ms: t, x: 700, y: 450, delta_x: 6, delta_y: 1 }); // 901 ms later: a new burst, right
+  for (let t = 8000; t <= 8500; t += 50) r.events.push({ kind: "scroll", time_ms: t, x: 700, y: 450, delta_x: -3, delta_y: 0 }); // left
+  r.events.push({ kind: "scroll", time_ms: 10_000, x: 700, y: 450, delta_x: 0.2, delta_y: -0.3 }); // under one unit: mixed
+  r.events.push({ kind: "scroll", time_ms: 10_100, x: 700, y: 450, delta_x: 0, delta_y: 0.4 });
+  r.scroll(12_000, 12_500, 2000, 450, 5); // outside the picture: left out of the context
+  r.events.push({ kind: "scroll", time_ms: 14_000, delta_x: 0, delta_y: 5 }); // no position
+  // Typing with no Control: letters, Shift held for a capital, Command+C (a Mac chord, not Control).
+  const letters = [4, 14, 37, 37, 31];
+  letters.forEach((code, i) => r.key(15_000 + i * 120, code, "key_down").key(15_060 + i * 120, code, "key_up"));
+  r.key(15_700, 56, "key_down").key(15_750, 0, "key_down").key(15_800, 0, "key_up").key(15_850, 56, "key_up");
+  r.key(16_850, 55, "key_down").key(16_900, 8, "key_down").key(16_950, 8, "key_up").key(17_000, 55, "key_up"); // 1000 ms gap: same burst
+  r.key(18_001, 49, "key_down").key(18_050, 49, "key_up"); // 1001 ms gap: a new burst
+  // More scroll bursts than the context keeps (50).
+  for (let i = 0; i < 55; i++) r.scroll(20_000 + i * 1200, 20_100 + i * 1200, 700, 450, i % 2 ? -3 : 3);
+  const transcript = [
+    ...utterance(4000, 1500, "scroll down to this row"),
+    ...utterance(15_000, 1500, "type the name here"),
+    ...utterance(60_000, 1200, "keep scrolling"),
+  ];
+  cases.push({
+    name: "scrolls-typing",
+    description: "Scroll bursts (merged at 900 ms, split at 901, every direction, off the picture, no position, past the cap of 50) and typing without Control.",
+    input: input({ durationMs: 90_000, transcript, ...r.done(), capture: SCREEN }),
+    cues: [
+      { timestamp_ms: 4000, reason: "The speaker scrolls to the row." },
+      { timestamp_ms: 15_000, reason: "The speaker types the name." },
+    ],
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Running.
 

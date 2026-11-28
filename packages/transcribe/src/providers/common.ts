@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { BYTES_PER_SECOND, detectSilences, measureMeanVolume, readWavSlice, silenceThresholds, throwIfAborted, type WavInfo } from "../audio.js";
-import { mergePieces, planChunks, speechSecIn, trimToSpeech, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
+import { clampSegments, mergePieces, planChunks, speechSecIn, trimToSpeech, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
 import type { TranscriptGap, TranscriptSegment } from "../types.js";
+import { ProviderError, STOPS_EVERY_PIECE } from "./http.js";
 
 /** What every engine is handed: the extracted 16 kHz mono WAV and a way to find its silences. */
 export interface AudioInput {
@@ -107,9 +108,27 @@ export function pieceGap(p: ChunkPlan, reason: string): TranscriptGap {
 }
 
 /**
+ * The gap reason for a piece the provider failed on, or null when the error
+ * must stop the whole recording: a cancel, anything that is not a
+ * ProviderError (a local file error), or a status in STOPS_EVERY_PIECE.
+ */
+export function pieceFailureReason(err: unknown, signal?: AbortSignal): string | null {
+  if (signal?.aborted || !(err instanceof ProviderError)) return null;
+  if (err.status !== undefined && STOPS_EVERY_PIECE.has(err.status)) return null;
+  const prefix = `${err.provider} could not transcribe this part`;
+  // An HTTP error status says enough; a failed answer (no status, or a 2xx
+  // that could not be read) is named by its detail.
+  if (err.status === undefined || (err.status < 400 && err.detail)) return `${prefix}: ${err.detail}`;
+  return `${prefix} (HTTP ${err.status})`;
+}
+
+/**
  * Send the audio to a provider in pieces small enough for its upload limit,
  * cut in silences, one piece at a time, and merge the results. A piece with
- * no speech at all is not sent and is reported as a gap.
+ * no speech at all is not sent and is reported as a gap. A piece the provider
+ * fails on (a 500, a cut-off or malformed answer) becomes a gap too and the
+ * rest continue; see pieceFailureReason for the errors that stop everything.
+ * If every piece sent fails, the first error is thrown.
  */
 export async function runInPieces(
   input: AudioInput,
@@ -123,6 +142,8 @@ export async function runInPieces(
   const pieces: Array<{ plan: (typeof plan)[number]; segments: RelativeSegment[] }> = [];
   const gaps: TranscriptGap[] = [];
   let language: string | undefined;
+  let firstError: unknown;
+  let sent = 0;
   for (const [i, p] of plan.entries()) {
     throwIfAborted(input.signal);
     if (skip.has(p.index)) {
@@ -132,12 +153,40 @@ export async function runInPieces(
     }
     const wav =
       plan.length === 1 ? await readFile(input.wavPath) : await readWavSlice(input.wavPath, input.info, p.extractStartSec, p.extractDurSec);
-    const out = await run(wav, p.extractDurSec);
-    language ??= out.language;
-    pieces.push({ plan: p, segments: out.segments });
+    sent++;
+    try {
+      const out = await run(wav, p.extractDurSec);
+      language ??= out.language;
+      // Providers can report times outside the piece; keep them inside it.
+      pieces.push({ plan: p, segments: clampSegments(out.segments, p.extractDurSec) });
+    } catch (err) {
+      const reason = pieceFailureReason(err, input.signal);
+      if (reason === null) throw err;
+      firstError ??= err;
+      gaps.push(pieceGap(p, reason));
+    }
     input.onProgress?.((i + 1) / plan.length);
   }
+  if (sent > 0 && pieces.length === 0) throw firstError;
+  gaps.sort((a, b) => a.startMs - b.startMs);
   return { segments: mergePieces(pieces), language, gaps };
+}
+
+/**
+ * An `onUpload` callback that maps the bytes sent onto 0..`upTo` of the
+ * transcription stage, for providers that upload the whole recording in one
+ * request. Values only rise.
+ */
+export function uploadProgress(input: AudioInput, upTo: number): ((sent: number, total: number) => void) | undefined {
+  const report = input.onProgress;
+  if (!report) return undefined;
+  let last = 0;
+  return (sent, total) => {
+    const f = total > 0 ? upTo * Math.min(1, sent / total) : upTo;
+    if (f <= last) return;
+    last = f;
+    report(f);
+  };
 }
 
 /** A provider that only returned plain text: one segment over the speech in the piece. */
@@ -150,4 +199,159 @@ export function wholePieceSegment(text: string, durSec: number, silences: Silenc
 
 export function finiteNumber(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+/**
+ * Languages by code: ISO 639-1 where one exists, otherwise ISO 639-3. After
+ * the code come the names Whisper (OpenAI, Groq) answers with, then the
+ * three-letter ISO 639-3 and 639-2 codes (ElevenLabs answers with these).
+ */
+const LANGUAGES: ReadonlyArray<readonly [code: string, names: readonly string[], codes: readonly string[]]> = [
+  ["af", ["afrikaans"], ["afr"]],
+  ["am", ["amharic"], ["amh"]],
+  ["ar", ["arabic"], ["ara", "arb"]],
+  ["as", ["assamese"], ["asm"]],
+  ["az", ["azerbaijani"], ["aze", "azj"]],
+  ["ba", ["bashkir"], ["bak"]],
+  ["be", ["belarusian"], ["bel"]],
+  ["bg", ["bulgarian"], ["bul"]],
+  ["bn", ["bengali"], ["ben"]],
+  ["bo", ["tibetan"], ["bod", "tib"]],
+  ["br", ["breton"], ["bre"]],
+  ["bs", ["bosnian"], ["bos"]],
+  ["ca", ["catalan", "valencian"], ["cat"]],
+  ["cs", ["czech"], ["ces", "cze"]],
+  ["cy", ["welsh"], ["cym", "wel"]],
+  ["da", ["danish"], ["dan"]],
+  ["de", ["german"], ["deu", "ger"]],
+  ["el", ["greek"], ["ell", "gre"]],
+  ["en", ["english"], ["eng"]],
+  ["es", ["spanish", "castilian"], ["spa"]],
+  ["et", ["estonian"], ["est", "ekk"]],
+  ["eu", ["basque"], ["eus", "baq"]],
+  ["fa", ["persian"], ["fas", "per", "pes"]],
+  ["ff", ["fulah"], ["ful"]],
+  ["fi", ["finnish"], ["fin"]],
+  ["fo", ["faroese"], ["fao"]],
+  ["fr", ["french"], ["fra", "fre"]],
+  ["ga", ["irish"], ["gle"]],
+  ["gl", ["galician"], ["glg"]],
+  ["gu", ["gujarati"], ["guj"]],
+  ["ha", ["hausa"], ["hau"]],
+  ["he", ["hebrew"], ["heb"]],
+  ["hi", ["hindi"], ["hin"]],
+  ["hr", ["croatian"], ["hrv"]],
+  ["ht", ["haitian creole", "haitian"], ["hat"]],
+  ["hu", ["hungarian"], ["hun"]],
+  ["hy", ["armenian"], ["hye", "arm"]],
+  ["id", ["indonesian"], ["ind"]],
+  ["ig", ["igbo"], ["ibo"]],
+  ["is", ["icelandic"], ["isl", "ice"]],
+  ["it", ["italian"], ["ita"]],
+  ["ja", ["japanese"], ["jpn"]],
+  ["jv", ["javanese"], ["jav"]],
+  ["ka", ["georgian"], ["kat", "geo"]],
+  ["kk", ["kazakh"], ["kaz"]],
+  ["km", ["khmer"], ["khm"]],
+  ["kn", ["kannada"], ["kan"]],
+  ["ko", ["korean"], ["kor"]],
+  ["ku", ["kurdish"], ["kur"]],
+  ["ky", ["kyrgyz"], ["kir"]],
+  ["la", ["latin"], ["lat"]],
+  ["lb", ["luxembourgish", "letzeburgesch"], ["ltz"]],
+  ["lg", ["ganda"], ["lug"]],
+  ["ln", ["lingala"], ["lin"]],
+  ["lo", ["lao"], ["lao"]],
+  ["lt", ["lithuanian"], ["lit"]],
+  ["lv", ["latvian"], ["lav", "lvs"]],
+  ["mg", ["malagasy"], ["mlg", "plt"]],
+  ["mi", ["maori", "māori"], ["mri", "mao"]],
+  ["mk", ["macedonian"], ["mkd", "mac"]],
+  ["ml", ["malayalam"], ["mal"]],
+  ["mn", ["mongolian"], ["mon", "khk"]],
+  ["mr", ["marathi"], ["mar"]],
+  ["ms", ["malay"], ["msa", "may", "zsm"]],
+  ["mt", ["maltese"], ["mlt"]],
+  ["my", ["myanmar", "burmese"], ["mya", "bur"]],
+  ["nb", ["norwegian bokmål", "bokmål"], ["nob"]],
+  ["ne", ["nepali"], ["nep", "npi"]],
+  ["nl", ["dutch", "flemish"], ["nld", "dut"]],
+  ["nn", ["nynorsk", "norwegian nynorsk"], ["nno"]],
+  ["no", ["norwegian"], ["nor"]],
+  ["ny", ["chichewa"], ["nya"]],
+  ["oc", ["occitan"], ["oci"]],
+  ["om", ["oromo"], ["orm"]],
+  ["or", ["odia", "oriya"], ["ori", "ory"]],
+  ["pa", ["punjabi", "panjabi"], ["pan"]],
+  ["pl", ["polish"], ["pol"]],
+  ["ps", ["pashto", "pushto"], ["pus", "pbt"]],
+  ["pt", ["portuguese"], ["por"]],
+  ["ro", ["romanian", "moldavian", "moldovan"], ["ron", "rum"]],
+  ["ru", ["russian"], ["rus"]],
+  ["sa", ["sanskrit"], ["san"]],
+  ["sd", ["sindhi"], ["snd"]],
+  ["si", ["sinhala", "sinhalese"], ["sin"]],
+  ["sk", ["slovak"], ["slk", "slo"]],
+  ["sl", ["slovenian"], ["slv"]],
+  ["sn", ["shona"], ["sna"]],
+  ["so", ["somali"], ["som"]],
+  ["sq", ["albanian"], ["sqi", "alb"]],
+  ["sr", ["serbian"], ["srp"]],
+  ["su", ["sundanese"], ["sun"]],
+  ["sv", ["swedish"], ["swe"]],
+  ["sw", ["swahili"], ["swa", "swh"]],
+  ["ta", ["tamil"], ["tam"]],
+  ["te", ["telugu"], ["tel"]],
+  ["tg", ["tajik"], ["tgk"]],
+  ["th", ["thai"], ["tha"]],
+  ["tk", ["turkmen"], ["tuk"]],
+  ["tl", ["tagalog"], ["tgl"]],
+  ["tr", ["turkish"], ["tur"]],
+  ["tt", ["tatar"], ["tat"]],
+  ["uk", ["ukrainian"], ["ukr"]],
+  ["ur", ["urdu"], ["urd"]],
+  ["uz", ["uzbek"], ["uzb", "uzn"]],
+  ["vi", ["vietnamese"], ["vie"]],
+  ["wo", ["wolof"], ["wol"]],
+  ["xh", ["xhosa"], ["xho"]],
+  ["yi", ["yiddish"], ["yid"]],
+  ["yo", ["yoruba"], ["yor"]],
+  ["zh", ["chinese", "mandarin"], ["zho", "chi", "cmn"]],
+  ["zu", ["zulu"], ["zul"]],
+  // No ISO 639-1 code: the ISO 639-3 code is kept.
+  ["haw", ["hawaiian"], []],
+  ["yue", ["cantonese"], []],
+  ["fil", ["filipino"], []],
+  ["ast", ["asturian"], []],
+  ["ceb", ["cebuano"], []],
+  ["kea", ["kabuverdianu"], []],
+  ["luo", ["luo"], []],
+  ["nso", ["northern sotho"], []],
+  ["umb", ["umbundu"], []],
+];
+
+/** Lowercase name or code -> code. Whisper writes Javanese as "jw". */
+const LANGUAGE_LOOKUP: ReadonlyMap<string, string> = new Map([
+  ...LANGUAGES.flatMap(([code, names, codes]) => [code, ...names, ...codes].map((k) => [k, code] as const)),
+  ["jw", "jv"],
+]);
+
+/**
+ * One form for the language an engine reports: a lowercase ISO 639-1 code
+ * ("en"), or the ISO 639-3 code for a language that has no ISO 639-1 code
+ * ("yue"). Reads names ("english", "English"), ISO 639-3 and 639-2 codes
+ * ("eng", "fre") and regional forms ("en_us", "pt-BR"). Undefined when the
+ * value is missing or not a language this knows.
+ */
+export function languageCode(value: string | null | undefined): string | undefined {
+  const v = value?.trim().toLowerCase();
+  if (!v) return undefined;
+  const known = LANGUAGE_LOOKUP.get(v);
+  if (known) return known;
+  const m = /^([a-z]{2,3})(?:[-_][a-z0-9]+)*$/.exec(v);
+  if (!m) return undefined;
+  const base = LANGUAGE_LOOKUP.get(m[1]);
+  if (base) return base;
+  // An ISO 639-1 code not in the table is still a code; keep it.
+  return m[1].length === 2 ? m[1] : undefined;
 }

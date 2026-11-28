@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { audioInput, fakeServer, hasCommand, tempDir, type FakeServer } from "./helpers.js";
 import {
   ChecksumError,
@@ -10,11 +11,12 @@ import {
   downloadModel,
   downloadVerified,
   DownloadTooLargeError,
+  formatBytes,
   LOCAL_MODELS,
   modelStatus,
   type LocalModel,
 } from "../src/models.js";
-import { ModelNotInstalledError, transcribeLocal } from "../src/local.js";
+import { ModelNotInstalledError, recognizerConfig, transcribeLocal } from "../src/local.js";
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
@@ -59,6 +61,52 @@ describe("LOCAL_MODELS", () => {
 
   it("uses a per-user cache folder", () => {
     expect(defaultModelDir()).toMatch(/clipy-local[\\/]models$/);
+  });
+
+  // The XDG spec says a relative value is invalid and must be ignored. config
+  // (configPath) and the desktop app's Rust port (dirs::cache_dir) both do.
+  it.runIf(process.platform === "linux")("ignores a relative XDG_CACHE_HOME on Linux", () => {
+    try {
+      vi.stubEnv("XDG_CACHE_HOME", "~/.cache");
+      expect(defaultModelDir()).toBe(join(homedir(), ".cache", "clipy-local", "models"));
+      vi.stubEnv("XDG_CACHE_HOME", "cache");
+      expect(defaultModelDir()).toBe(join(homedir(), ".cache", "clipy-local", "models"));
+      vi.stubEnv("XDG_CACHE_HOME", "/srv/cache");
+      expect(defaultModelDir()).toBe("/srv/cache/clipy-local/models");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("formatBytes", () => {
+  it("prints KB under 1 MB", () => {
+    expect(formatBytes(0)).toBe("0 KB");
+    expect(formatBytes(400_000)).toBe("400 KB");
+    expect(formatBytes(816_730)).toBe("817 KB");
+  });
+
+  it("moves to MB when KB would round up to 1000", () => {
+    expect(formatBytes(999_999)).toBe("1 MB");
+    expect(formatBytes(1_000_000)).toBe("1 MB");
+  });
+
+  it("prints whole MB from 1 MB up to 1 GB, as before", () => {
+    expect(formatBytes(104_337_827)).toBe("104 MB");
+    expect(formatBytes(161_000_000)).toBe("161 MB");
+    expect(formatBytes(999_499_999)).toBe("999 MB");
+  });
+
+  it("prints GB with one decimal from 1 GB", () => {
+    expect(formatBytes(999_500_000)).toBe("1.0 GB");
+    expect(formatBytes(1_000_000_000)).toBe("1.0 GB");
+    expect(formatBytes(1_600_000_000)).toBe("1.6 GB");
+    expect(formatBytes(12_340_000_000)).toBe("12.3 GB");
+  });
+
+  it("keeps the text ModelNotInstalledError gives for each model", () => {
+    expect(new ModelNotInstalledError("english-fast").message).toContain("one-time 104 MB download");
+    expect(new ModelNotInstalledError("multilingual").message).toContain("one-time 161 MB download");
   });
 });
 
@@ -294,3 +342,22 @@ describe("transcribeLocal with a broken model", () => {
   });
 });
 
+
+describe("the spoken language on device", () => {
+  type Whisper = { modelConfig: { whisper?: { language: string }; nemoCtc?: unknown } };
+
+  it("passes Whisper the language when set, and leaves it to detect otherwise", () => {
+    expect((recognizerConfig("multilingual", "/m", 2) as Whisper).modelConfig.whisper?.language).toBe("");
+    expect((recognizerConfig("multilingual", "/m", 2, "ja") as Whisper).modelConfig.whisper?.language).toBe("ja");
+    // english-fast has no language setting.
+    expect(recognizerConfig("english-fast", "/m", 2, "en")).toEqual(recognizerConfig("english-fast", "/m", 2));
+  });
+
+  it("refuses a language other than English for english-fast, before anything else", async () => {
+    const err = await transcribeLocal(await audioInput(1), "english-fast", tempDir(), undefined, "fr").catch((e: Error) => e);
+    expect(err).not.toBeInstanceOf(ModelNotInstalledError);
+    expect((err as Error).message).toMatch(/"english-fast" model transcribes only English.*"fr".*multilingual/);
+    // English is fine: it gets as far as the missing model.
+    await expect(transcribeLocal(await audioInput(1), "english-fast", tempDir(), undefined, "en")).rejects.toBeInstanceOf(ModelNotInstalledError);
+  });
+});

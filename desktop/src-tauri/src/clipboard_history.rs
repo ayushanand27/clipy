@@ -1729,12 +1729,15 @@ mod tests {
         history.record("kept".into(), None);
         let reloaded = ClipboardHistory::load(Some(path), true);
         assert_eq!(texts(&reloaded.snapshot()), ["kept"]);
-        // A failed write leaves the entries in place.
+        // A failed write leaves the entries in place. Two entries, so removing
+        // one has to write the file: removing the last only deletes it, and
+        // Windows reports that path as not found, which is no failure.
         let blocked = ClipboardHistory::load(Some(dir.path().join("missing").join("x").join(FILE_NAME)), true);
         blocked.entries.lock().push(ClipEntry { id: 1, text: "kept".into(), image: None, favorite: false, copied_at: 0 });
+        blocked.entries.lock().push(ClipEntry { id: 2, text: "also kept".into(), image: None, favorite: false, copied_at: 0 });
         std::fs::write(dir.path().join("missing"), b"not a directory").unwrap();
         assert!(blocked.remove(1).is_err());
-        assert_eq!(texts(&blocked.snapshot()), ["kept"]);
+        assert_eq!(texts(&blocked.snapshot()), ["kept", "also kept"]);
         reloaded.clear().unwrap();
         assert!(reloaded.snapshot().is_empty());
         // Cleared means the file is gone, not an empty list left on disk.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  clampSegments,
   groupTokensIntoSegments,
   groupWordsIntoSegments,
   mergePieces,
@@ -8,6 +9,7 @@ import {
   speechSecIn,
   tokensInCore,
   trimToSpeech,
+  wordJoinerFor,
   type ChunkPlan,
   type SilenceSpan,
 } from "../src/chunking.js";
@@ -46,6 +48,90 @@ describe("parseSilencedetectOutput", () => {
       { startSec: 9, endSec: 10 },
     ]);
     expect(parseSilencedetectOutput(out)).toHaveLength(2);
+  });
+
+  it("reads times ffmpeg prints in exponent notation", () => {
+    // ffmpeg prints these with %g, so a value under 0.0001 has an exponent.
+    const [span] = parseSilencedetectOutput("silence_start: 1.5e-05\nsilence_end: 2.5 | silence_duration: 2.49998");
+    expect(span.startSec).toBeCloseTo(1.5e-5, 10);
+    expect(span.endSec).toBe(2.5);
+  });
+
+  it("reads a negative start in exponent notation as 0", () => {
+    expect(parseSilencedetectOutput("silence_start: -6.25e-05\nsilence_end: 1 | silence_duration: 1.0000625")).toEqual([
+      { startSec: 0, endSec: 1 },
+    ]);
+  });
+
+  it("reads an end and a duration in exponent notation", () => {
+    // An end line with no start: the start is the end minus the duration.
+    const [span] = parseSilencedetectOutput("silence_end: 1.2e+03 | silence_duration: 2E+02");
+    expect(span).toEqual({ startSec: 1000, endSec: 1200 });
+    const [small] = parseSilencedetectOutput("silence_end: 8e-05 | silence_duration: 6.25e-05");
+    expect(small.startSec).toBeCloseTo(1.75e-5, 10);
+    expect(small.endSec).toBeCloseTo(8e-5, 10);
+  });
+
+  it("reads Windows line endings (CRLF), as ffmpeg on Windows writes them", () => {
+    const lines = [
+      "[silencedetect @ 0x1] silence_start: 1.5",
+      "[silencedetect @ 0x1] silence_end: 2.75 | silence_duration: 1.25",
+      "[silencedetect @ 0x1] silence_start: 4",
+      "[silencedetect @ 0x1] silence_end: 5.5 | silence_duration: 1.5",
+      "[silencedetect @ 0x1] silence_start: 9",
+    ];
+    const lf = parseSilencedetectOutput(lines.join("\n"), 10);
+    const crlf = parseSilencedetectOutput(lines.join("\r\n") + "\r\n", 10);
+    expect(crlf).toEqual([
+      { startSec: 1.5, endSec: 2.75 },
+      { startSec: 4, endSec: 5.5 },
+      { startSec: 9, endSec: 10 },
+    ]);
+    expect(crlf).toEqual(lf);
+  });
+
+  it("clamps a negative silence_start to 0", () => {
+    expect(parseSilencedetectOutput("silence_start: -0.25\r\nsilence_end: 1.5 | silence_duration: 1.75")).toEqual([{ startSec: 0, endSec: 1.5 }]);
+    // A silence left open from a negative start is closed at the end, from 0.
+    expect(parseSilencedetectOutput("silence_start: -0.25", 3)).toEqual([{ startSec: 0, endSec: 3 }]);
+  });
+
+  it("takes the start of an end line with no start as end minus duration", () => {
+    expect(parseSilencedetectOutput("silence_end: 4.5 | silence_duration: 1.25")).toEqual([{ startSec: 3.25, endSec: 4.5 }]);
+    // Clamped at 0 when the duration reaches back past the start of the file.
+    expect(parseSilencedetectOutput("silence_end: 0.5 | silence_duration: 0.75")).toEqual([{ startSec: 0, endSec: 0.5 }]);
+    // An end line only uses the start that comes right before it.
+    expect(
+      parseSilencedetectOutput(
+        ["silence_start: 1", "silence_end: 2 | silence_duration: 1", "silence_end: 6 | silence_duration: 0.5"].join("\r\n"),
+      ),
+    ).toEqual([
+      { startSec: 1, endSec: 2 },
+      { startSec: 5.5, endSec: 6 },
+    ]);
+  });
+
+  it("drops a zero-length span", () => {
+    expect(parseSilencedetectOutput("silence_start: 2\r\nsilence_end: 2 | silence_duration: 0")).toEqual([]);
+    expect(parseSilencedetectOutput("silence_end: 3 | silence_duration: 0")).toEqual([]);
+    // A silence left open exactly at the end of the file is not closed.
+    expect(parseSilencedetectOutput("silence_start: 10", 10)).toEqual([]);
+    // The spans around a zero-length one are kept.
+    expect(
+      parseSilencedetectOutput(
+        [
+          "silence_start: 1",
+          "silence_end: 2 | silence_duration: 1",
+          "silence_start: 3",
+          "silence_end: 3 | silence_duration: 0",
+          "silence_start: 4",
+          "silence_end: 5 | silence_duration: 1",
+        ].join("\r\n"),
+      ),
+    ).toEqual([
+      { startSec: 1, endSec: 2 },
+      { startSec: 4, endSec: 5 },
+    ]);
   });
 });
 
@@ -167,6 +253,112 @@ describe("mergePieces", () => {
     const merged = mergePieces([{ plan: plan[0], segments: [{ start: 1, end: 3, text: "a" }, { start: 2.5, end: 4, text: "b" }] }]);
     expect(merged[1]).toEqual({ startMs: 3000, endMs: 4000, text: "b" });
   });
+
+  it("stays sorted, never overlaps and stays inside the recording across many random layouts", () => {
+    // mulberry32: a small seeded PRNG, so a failing seed can be replayed.
+    const mulberry32 = (seed: number) => {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = a;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+      };
+    };
+    for (let seed = 1; seed <= 300; seed++) {
+      const rnd = mulberry32(seed);
+      const total = 1 + rnd() * 3000;
+      const silences: SilenceSpan[] = [];
+      for (let t = rnd() * 50; t < total; t += 3 + rnd() * 200) silences.push({ startSec: t, endSec: t + 0.2 + rnd() * 3 });
+      for (const opts of Object.values(LOCAL_CHUNKING)) {
+        const plan = planChunks(silences, total, opts);
+        // Made-up segments over each piece's whole audio, overlap included:
+        // some overlap each other, a few run backwards or have no text.
+        const pieces = plan.map((p) => {
+          const segments = [];
+          for (let k = Math.floor(rnd() * 12); k > 0; k--) {
+            const start = rnd() * p.extractDurSec;
+            const end = rnd() < 0.1 ? start - rnd() : Math.min(p.extractDurSec, start + rnd() * 6);
+            segments.push({ start, end, text: rnd() < 0.05 ? "  " : `w${k}` });
+          }
+          return { plan: p, segments };
+        });
+        const merged = mergePieces(pieces);
+        // One expect per layout keeps hundreds of seeds fast; the message names the seed and segment.
+        const totalMs = Math.round(total * 1000);
+        const bad = merged.findIndex(
+          (s, i) =>
+            s.startMs < 0 ||
+            s.endMs < s.startMs ||
+            s.endMs > totalMs ||
+            (i > 0 && (s.startMs < merged[i - 1].startMs || s.startMs < merged[i - 1].endMs)),
+        );
+        expect(bad, `seed ${seed}, ${plan.length} pieces, segment ${bad}: ${JSON.stringify(merged.slice(Math.max(0, bad - 1), bad + 1))}`).toBe(-1);
+      }
+    }
+  });
+});
+
+describe("clampSegments", () => {
+  it("leaves segments inside the audio as they are", () => {
+    const segs = [
+      { start: 0, end: 1.5, text: "a" },
+      { start: 2, end: 4, text: "b" },
+    ];
+    expect(clampSegments(segs, 4)).toEqual(segs);
+  });
+
+  it("moves a start below 0 up to 0 and an end past the audio back to its end", () => {
+    expect(
+      clampSegments(
+        [
+          { start: -0.2, end: 1, text: "early" },
+          { start: 0.5, end: 30, text: "late" },
+        ],
+        4,
+      ),
+    ).toEqual([
+      { start: 0, end: 1, text: "early" },
+      { start: 0.5, end: 4, text: "late" },
+    ]);
+  });
+
+  it("drops segments that lie wholly outside the audio", () => {
+    expect(
+      clampSegments(
+        [
+          { start: -2, end: -0.5, text: "before" },
+          { start: -1, end: 0, text: "ends at 0" },
+          { start: 4, end: 5, text: "starts at the end" },
+          { start: 9, end: 12, text: "after" },
+          { start: 1, end: 2, text: "kept" },
+        ],
+        4,
+      ),
+    ).toEqual([{ start: 1, end: 2, text: "kept" }]);
+  });
+
+  it("keeps a zero-length segment inside the audio", () => {
+    expect(clampSegments([{ start: 2, end: 2, text: "tick" }], 4)).toEqual([{ start: 2, end: 2, text: "tick" }]);
+  });
+
+  it("treats an end before the start as a zero-length segment at the start", () => {
+    expect(clampSegments([{ start: 3, end: 1, text: "backwards" }], 4)).toEqual([{ start: 3, end: 3, text: "backwards" }]);
+  });
+
+  it("drops segments with times that are not finite numbers", () => {
+    expect(
+      clampSegments(
+        [
+          { start: Number.NaN, end: 1, text: "nan" },
+          { start: 0, end: Number.POSITIVE_INFINITY, text: "inf" },
+          { start: 0, end: 1, text: "ok" },
+        ],
+        4,
+      ),
+    ).toEqual([{ start: 0, end: 1, text: "ok" }]);
+  });
 });
 
 describe("grouping", () => {
@@ -219,6 +411,69 @@ describe("grouping", () => {
       { start: 0, end: 3.2, text: "This is first." },
       { start: 3.3, end: 4, text: "Then more" },
       { start: 6, end: 7, text: "after pause" },
+    ]);
+  });
+
+  describe("sentence ends", () => {
+    /** Two words, the first ending at 3.2 s, so a sentence end there breaks. */
+    const twoWords = (first: string) =>
+      groupWordsIntoSegments([
+        { start: 0, end: 3.2, text: first },
+        { start: 3.3, end: 3.6, text: "next" },
+      ]).map((s) => s.text);
+
+    it("still breaks after a plain full stop", () => {
+      expect(twoWords("done.")).toEqual(["done.", "next"]);
+    });
+
+    it("breaks after an ellipsis", () => {
+      expect(twoWords("wait…")).toEqual(["wait…", "next"]);
+    });
+
+    it("breaks after a full stop inside a curly quote", () => {
+      expect(twoWords("done.”")).toEqual(["done.”", "next"]);
+      expect(twoWords("done.’")).toEqual(["done.’", "next"]);
+    });
+
+    it("breaks after CJK closing brackets", () => {
+      expect(twoWords("「終わり。」")).toEqual(["「終わり。」", "next"]);
+      expect(twoWords("『終わり！』")).toEqual(["『終わり！』", "next"]);
+      expect(twoWords("（終わり？）")).toEqual(["（終わり？）", "next"]);
+    });
+
+    it("does not break on a closing quote with no sentence end before it", () => {
+      expect(twoWords("done”")).toEqual(["done” next"]);
+    });
+  });
+});
+
+describe("wordJoinerFor", () => {
+  it("joins with nothing for languages written without spaces, in each provider's code style", () => {
+    for (const code of ["ja", "jpn", "zh", "zh-CN", "zh_tw", "cmn", "zho", "yue", "th", "tha", "lo", "lao", "my", "mya", "km", "khm", "JA"]) {
+      expect(wordJoinerFor(code), code).toBe("");
+    }
+  });
+
+  it("joins with a space otherwise, and when the language is unknown", () => {
+    for (const code of ["en", "en_us", "eng", "de", "ko", "kor", "vi", "", undefined, null]) {
+      expect(wordJoinerFor(code), String(code)).toBe(" ");
+    }
+  });
+
+  it("groups Japanese words into a sentence with no spaces", () => {
+    const words = [
+      { start: 0, end: 0.4, text: "今日" },
+      { start: 0.4, end: 0.6, text: "は" },
+      { start: 0.6, end: 1.2, text: "いい" },
+      { start: 1.2, end: 1.8, text: "天気" },
+      { start: 1.8, end: 3.5, text: "です。" },
+      { start: 3.6, end: 4, text: "散歩" },
+      { start: 4, end: 4.3, text: "に" },
+      { start: 4.3, end: 5, text: "行こう" },
+    ];
+    expect(groupWordsIntoSegments(words, wordJoinerFor("ja"))).toEqual([
+      { start: 0, end: 3.5, text: "今日はいい天気です。" },
+      { start: 3.6, end: 5, text: "散歩に行こう" },
     ]);
   });
 });

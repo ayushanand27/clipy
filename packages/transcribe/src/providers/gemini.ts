@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
-import { runInPieces, type AudioInput, type EngineOutput } from "./common.js";
+import { languageCode, runInPieces, type AudioInput, type EngineOutput } from "./common.js";
 
 export const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 export const GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
@@ -33,10 +33,18 @@ const RESPONSE_SCHEMA = {
   required: ["segments"],
 };
 
-/** Seconds as a number, or "SS", "MM:SS", "HH:MM:SS(.ms)" strings the model sometimes writes. */
+/**
+ * Seconds as a number, or "SS", "MM:SS", "HH:MM:SS(.ms)" strings the model
+ * sometimes writes. A blank string or a blank part ("1:", ":30") is rejected,
+ * as the Rust port does, rather than read as 0.
+ */
 const Seconds = z.preprocess((v) => {
   if (typeof v !== "string") return v;
-  const parts = v.trim().replace(/s$/, "").split(":").map(Number);
+  const parts = v
+    .trim()
+    .replace(/s$/, "")
+    .split(":")
+    .map((p) => (p.trim() === "" ? NaN : Number(p)));
   if (parts.length === 0 || parts.length > 3 || parts.some((p) => !Number.isFinite(p))) return v;
   return parts.reduce((acc, p) => acc * 60 + p, 0);
 }, z.number().finite().nonnegative());
@@ -63,7 +71,7 @@ function parseReply(text: string): unknown {
 
 export async function transcribeGemini(
   input: AudioInput,
-  config: { apiKey: string; model?: string; baseUrl?: string },
+  config: { apiKey: string; model?: string; baseUrl?: string; language?: string },
   limits: { maxSec?: number; targetSec?: number } = {},
 ): Promise<EngineOutput> {
   const provider = "gemini";
@@ -72,12 +80,15 @@ export async function transcribeGemini(
   // Inline requests are capped at 20 MB; 5 minutes of WAV is about 13 MB once base64 encoded.
   const maxSec = limits.maxSec ?? 300;
   const targetSec = limits.targetSec ?? 240;
+  const prompt = config.language
+    ? `${PROMPT} The speech is in the language with ISO 639-1 code "${config.language}"; transcribe it in that language.`
+    : PROMPT;
   const { segments, language, gaps } = await runInPieces(input, { maxSec, targetSec }, async (wav, durSec) => {
     const body = {
       contents: [
         {
           role: "user",
-          parts: [{ inline_data: { mime_type: "audio/wav", data: wav.toString("base64") } }, { text: PROMPT }],
+          parts: [{ inline_data: { mime_type: "audio/wav", data: wav.toString("base64") } }, { text: prompt }],
         },
       ],
       generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: RESPONSE_SCHEMA },
@@ -100,7 +111,8 @@ export async function transcribeGemini(
     const parsed = GeminiTranscript.safeParse(json);
     if (!parsed.success) throw new ProviderError(provider, 200, "the answer did not match the transcript format");
     return {
-      language: parsed.data.language || undefined,
+      // Asked for ISO 639-1, but a model can write a name or a region.
+      language: languageCode(parsed.data.language),
       segments: parsed.data.segments
         .filter((s) => s.text.trim() && s.start <= durSec + 1)
         .map((s) => {
@@ -109,5 +121,5 @@ export async function transcribeGemini(
         }),
     };
   });
-  return { segments, language, engine: `gemini:${model}`, gaps };
+  return { segments, language: language ?? config.language, engine: `gemini:${model}`, gaps };
 }

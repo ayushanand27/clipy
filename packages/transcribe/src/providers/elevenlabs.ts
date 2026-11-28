@@ -2,8 +2,8 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
-import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
-import type { AudioInput, EngineOutput } from "./common.js";
+import { clampSegments, groupWordsIntoSegments, toTimeline, wordJoinerFor } from "../chunking.js";
+import { languageCode, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ELEVENLABS_BASE_URL = "https://api.elevenlabs.io";
 export const ELEVENLABS_DEFAULT_MODEL = "scribe_v2";
@@ -20,7 +20,7 @@ const Answer = z
 
 export async function transcribeElevenLabs(
   input: AudioInput,
-  config: { apiKey: string; model?: string; baseUrl?: string },
+  config: { apiKey: string; model?: string; baseUrl?: string; language?: string },
 ): Promise<EngineOutput> {
   const provider = "elevenlabs";
   const model = config.model || ELEVENLABS_DEFAULT_MODEL;
@@ -30,11 +30,15 @@ export async function transcribeElevenLabs(
   form.append("file", new Blob([new Uint8Array(audio)], { type: "audio/wav" }), "audio.wav");
   form.append("timestamps_granularity", "word");
   form.append("tag_audio_events", "false");
+  if (config.language) form.append("language_code", config.language);
   const raw = await requestJson(
     provider,
     joinUrl(config.baseUrl || ELEVENLABS_BASE_URL, "v1/speech-to-text"),
     { method: "POST", headers: { "xi-api-key": config.apiKey }, body: form },
     input.signal,
+    undefined,
+    // The upload is most of the wait; the answer moves it to 1.
+    { onUpload: uploadProgress(input, 0.9) },
   );
   const parsed = Answer.safeParse(raw);
   if (!parsed.success) throw new ProviderError(provider, 200, "unexpected answer shape");
@@ -44,8 +48,10 @@ export async function transcribeElevenLabs(
     .map((w) => ({ start: w.start as number, end: w.end as number, text: w.text }));
   input.onProgress?.(1);
   return {
-    segments: toTimeline(groupWordsIntoSegments(words)),
-    language: parsed.data.language_code ?? undefined,
+    // No "spacing" entries come back for languages written without spaces.
+    segments: toTimeline(clampSegments(groupWordsIntoSegments(words, wordJoinerFor(parsed.data.language_code)), input.info.durationSec)),
+    // ISO 639-3 ("eng") for most languages.
+    language: languageCode(parsed.data.language_code) ?? config.language,
     engine: `elevenlabs:${model}`,
     gaps: [],
   };

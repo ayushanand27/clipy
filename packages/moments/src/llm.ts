@@ -2,7 +2,7 @@
  * The model client the generated planner calls (`chatJSON`, `LLMError`), in
  * place of Clipy's server-side OpenRouter client. It talks to any
  * OpenAI-compatible chat completions endpoint: OpenRouter (default), OpenAI,
- * Google Gemini's OpenAI endpoint, Groq, Ollama, LM Studio, or a custom URL.
+ * Google Gemini's OpenAI endpoint, Groq, Mistral, Ollama, LM Studio, or a custom URL.
  *
  * With no provider configured the planner runs on rules only: `chatJSON`
  * answers "no spoken moments", so gestures, clicks and pointer rests are still
@@ -31,6 +31,7 @@ export const PROVIDER_BASE_URLS = {
   openai: "https://api.openai.com/v1",
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   groq: "https://api.groq.com/openai/v1",
+  mistral: "https://api.mistral.ai/v1",
   ollama: "http://127.0.0.1:11434/v1",
   lmstudio: "http://127.0.0.1:1234/v1",
 } as const;
@@ -42,6 +43,8 @@ interface ProviderScope {
   provider: ModelProvider | null;
   /** Model answers `chatJSON` returned in this scope. */
   answers: number;
+  /** Set once the provider answered `response_format: json_object` with a 400 (see chatJSON). */
+  noResponseFormat?: boolean;
 }
 
 const providerScope = new AsyncLocalStorage<ProviderScope>();
@@ -101,9 +104,28 @@ export interface ChatOptions {
   messages: ChatMessage[];
 }
 
-function stripCodeFence(text: string): string {
-  const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i.exec(text);
-  return fenced ? fenced[1] : text;
+/** A ```json fence around the whole answer. */
+const WHOLE_FENCE = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i;
+/** The first ```json fence anywhere in the answer. */
+const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
+
+/**
+ * The JSON inside a ```json fence, or the text itself:
+ * - the whole answer is one fence: its inside;
+ * - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
+ *   string in it holds backticks);
+ * - prose around a fence, as local models often answer ("Here are the
+ *   moments:" and then a ```json block): the inside of the first fence.
+ *
+ * strip_code_fence in the Rust crate (clipy-local-moments) does the same; both
+ * are tested against one list of cases in its tests/code-fences.json.
+ */
+export function stripCodeFence(text: string): string {
+  const whole = WHOLE_FENCE.exec(text);
+  if (whole) return whole[1];
+  if (/^\s*[{[]/.test(text)) return text;
+  const first = FIRST_FENCE.exec(text);
+  return first ? first[1] : text;
 }
 
 export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed: T; raw: { text: string } }> {
@@ -113,23 +135,34 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
     // Rules only. The planner's schema accepts an empty list.
     return { parsed: { moments: [] } as T, raw: { text: "" } };
   }
-  const res = await fetch(`${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-    method: "POST",
-    redirect: "error",
-    signal: opts.signal,
-    headers: {
-      "Content-Type": "application/json",
-      ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
-      ...provider.headers,
-    },
-    body: JSON.stringify({
-      model: provider.model,
-      messages: opts.messages,
-      temperature: opts.temperature,
-      max_tokens: opts.maxTokens,
-      response_format: { type: "json_object" },
-    }),
-  });
+  const request = (responseFormat: boolean) =>
+    fetch(`${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+      method: "POST",
+      redirect: "error",
+      signal: opts.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
+        ...provider.headers,
+      },
+      body: JSON.stringify({
+        model: provider.model,
+        messages: opts.messages,
+        temperature: opts.temperature,
+        max_tokens: opts.maxTokens,
+        ...(responseFormat ? { response_format: { type: "json_object" } } : {}),
+      }),
+    });
+  let res = await request(!scope.noResponseFormat);
+  if (res.status === 400 && !scope.noResponseFormat) {
+    // Some OpenAI-compatible servers (LM Studio among them) accept only
+    // `json_schema` or `text` and answer `json_object` with a 400. Ask once
+    // more without response_format (the prompt already asks for JSON only),
+    // and leave it out for the rest of this call.
+    await res.body?.cancel().catch(() => undefined);
+    scope.noResponseFormat = true;
+    res = await request(false);
+  }
   if (!res.ok) {
     // The body can echo the transcript, so it is not included in the message.
     throw new LLMError({

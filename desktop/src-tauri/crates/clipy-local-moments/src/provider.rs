@@ -49,17 +49,19 @@ pub enum Preset {
     OpenAi,
     Gemini,
     Groq,
+    Mistral,
     Ollama,
     LmStudio,
     Custom,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 7] = [
+    pub const ALL: [Preset; 8] = [
         Preset::OpenRouter,
         Preset::OpenAi,
         Preset::Gemini,
         Preset::Groq,
+        Preset::Mistral,
         Preset::Ollama,
         Preset::LmStudio,
         Preset::Custom,
@@ -72,6 +74,7 @@ impl Preset {
             Preset::OpenAi => "openai",
             Preset::Gemini => "gemini",
             Preset::Groq => "groq",
+            Preset::Mistral => "mistral",
             Preset::Ollama => "ollama",
             Preset::LmStudio => "lmstudio",
             Preset::Custom => "custom",
@@ -98,6 +101,7 @@ impl Preset {
             Preset::OpenAi => "OpenAI",
             Preset::Gemini => "Gemini",
             Preset::Groq => "Groq",
+            Preset::Mistral => "Mistral",
             Preset::Ollama => "Ollama",
             Preset::LmStudio => "LM Studio",
             Preset::Custom => "A custom provider",
@@ -111,6 +115,7 @@ impl Preset {
             Preset::OpenAi => Some("https://api.openai.com/v1"),
             Preset::Gemini => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
             Preset::Groq => Some("https://api.groq.com/openai/v1"),
+            Preset::Mistral => Some("https://api.mistral.ai/v1"),
             Preset::Ollama => Some("http://127.0.0.1:11434/v1"),
             Preset::LmStudio => Some("http://127.0.0.1:1234/v1"),
             Preset::Custom => None,
@@ -124,6 +129,7 @@ impl Preset {
             Preset::OpenAi => Some("gpt-4.1-mini"),
             Preset::Gemini => Some("gemini-2.5-flash"),
             Preset::Groq => Some("llama-3.3-70b-versatile"),
+            Preset::Mistral => Some("mistral-small-latest"),
             _ => None,
         }
     }
@@ -365,13 +371,14 @@ fn user_content(input: &Input, cursor_context: &Json) -> String {
         .to_json_string()
 }
 
-fn request_body(model: &str, content: &str) -> String {
+/// The request; without `response_format` once the provider refused it (see `spoken_cues`).
+fn request_body(model: &str, content: &str, response_format: bool) -> String {
     let message = |role: &str, text: &str| {
         Json::obj()
             .with("role", Json::Str(role.into()))
             .with("content", Json::Str(text.into()))
     };
-    Json::obj()
+    let body = Json::obj()
         .with("model", Json::Str(model.into()))
         .with(
             "messages",
@@ -381,12 +388,16 @@ fn request_body(model: &str, content: &str) -> String {
             ]),
         )
         .with("temperature", Json::Num(0.0))
-        .with("max_tokens", Json::Num(4096.0))
-        .with(
+        .with("max_tokens", Json::Num(4096.0));
+    let body = if response_format {
+        body.with(
             "response_format",
             Json::obj().with("type", Json::Str("json_object".into())),
         )
-        .to_json_string()
+    } else {
+        body
+    };
+    body.to_json_string()
 }
 
 fn headers(config: &ProviderConfig) -> Result<HeaderMap, PlannerError> {
@@ -423,18 +434,27 @@ async fn spoken_cues(
     }
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let headers = headers(config)?;
-    let body = request_body(&config.model, content);
+    let body = request_body(&config.model, content, true);
+    let plain_body = request_body(&config.model, content, false);
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| PlannerError::InvalidConfig("could not start an HTTP client".into()))?;
+    let mut response_format = true;
     let mut attempt = 1;
     loop {
-        let result = match one_attempt(&client, &url, &headers, &body, config.attempt_timeout).await
-        {
-            Ok(value) => parse_spoken_cues(&value, duration_ms),
-            Err(e) => Err(e),
-        };
+        let sent = if response_format { &body } else { &plain_body };
+        let mut answer = one_attempt(&client, &url, &headers, sent, config.attempt_timeout).await;
+        if response_format && matches!(answer, Err(PlannerError::Http { status: 400, .. })) {
+            // Some OpenAI-compatible servers (LM Studio among them) accept only
+            // `json_schema` or `text` and answer `json_object` with a 400. Ask
+            // once more without response_format (the prompt already asks for
+            // JSON only), and leave it out for the rest of this call.
+            response_format = false;
+            answer =
+                one_attempt(&client, &url, &headers, &plain_body, config.attempt_timeout).await;
+        }
+        let result = answer.and_then(|value| parse_spoken_cues(&value, duration_ms));
         match result {
             Ok(cues) => return Ok(cues),
             Err(error) => {
@@ -525,21 +545,51 @@ async fn one_attempt(
     serde_json::from_str(strip_code_fence(text)).map_err(|_| PlannerError::Unparseable { status })
 }
 
-/// The JSON inside a ```json fence, or the text itself.
+/// The JSON inside a ```json fence, or the text itself (`stripCodeFence`):
+/// - the whole answer is one fence: its inside;
+/// - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
+///   string in it holds backticks);
+/// - prose around a fence, as local models often answer ("Here are the
+///   moments:" and then a ```json block): the inside of the first fence.
+///
+/// Both implementations are tested against tests/code-fences.json.
 fn strip_code_fence(text: &str) -> &str {
-    let t = text.trim_start_matches(js::is_space);
-    let Some(rest) = t.strip_prefix("```") else {
+    if let Some(inner) = whole_fence(text) {
+        return inner;
+    }
+    if text
+        .trim_start_matches(js::is_space)
+        .starts_with(['{', '['])
+    {
         return text;
-    };
+    }
+    first_fence(text).unwrap_or(text)
+}
+
+/// What follows an opening fence: an optional `json` tag (any case), then spaces.
+fn after_opening_fence(rest: &str) -> &str {
     let rest = match rest.get(..4) {
         Some(tag) if tag.eq_ignore_ascii_case("json") => &rest[4..],
         _ => rest,
     };
-    let rest = rest.trim_start_matches(js::is_space);
-    let Some(inner) = rest.trim_end_matches(js::is_space).strip_suffix("```") else {
-        return text;
-    };
-    inner.trim_end_matches(js::is_space)
+    rest.trim_start_matches(js::is_space)
+}
+
+/// `/^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i`: a fence around the whole answer.
+fn whole_fence(text: &str) -> Option<&str> {
+    let rest = text.trim_start_matches(js::is_space).strip_prefix("```")?;
+    let inner = after_opening_fence(rest)
+        .trim_end_matches(js::is_space)
+        .strip_suffix("```")?;
+    Some(inner.trim_end_matches(js::is_space))
+}
+
+/// `/```(?:json)?\s*([\s\S]*?)\s*```/i`: the first fence anywhere in the answer.
+fn first_fence(text: &str) -> Option<&str> {
+    let open = text.find("```")?;
+    let rest = after_opening_fence(&text[open + 3..]);
+    let close = rest.find("```")?;
+    Some(rest[..close].trim_end_matches(js::is_space))
 }
 
 /// Validate the model's spoken cues (`parseLocalMoments`): an object with
@@ -699,14 +749,23 @@ impl Future for Sleep {
 mod tests {
     use super::*;
 
+    /// The cases `stripCodeFence` in packages/moments is tested against too
+    /// (packages/moments/test/codeFence.test.ts reads the same file).
     #[test]
     fn fences_are_stripped_like_the_typescript_regex() {
-        assert_eq!(strip_code_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
-        assert_eq!(strip_code_fence("  ```JSON {} ```  "), "{}");
-        assert_eq!(strip_code_fence("```\n[]\n```"), "[]");
-        assert_eq!(strip_code_fence("{}"), "{}");
-        assert_eq!(strip_code_fence("```{}"), "```{}");
-        assert_eq!(strip_code_fence("``````"), "");
+        let cases: Value = serde_json::from_str(include_str!("../tests/code-fences.json")).unwrap();
+        let cases = cases.as_array().unwrap();
+        assert!(
+            cases.len() >= 20,
+            "expected the shared cases, found {}",
+            cases.len()
+        );
+        for case in cases {
+            let name = case["case"].as_str().unwrap();
+            let answer = case["answer"].as_str().unwrap();
+            let json = case["json"].as_str().unwrap();
+            assert_eq!(strip_code_fence(answer), json, "{name}");
+        }
     }
 
     #[test]
@@ -819,6 +878,23 @@ mod tests {
         );
         assert_eq!(Preset::from_id("lmstudio").unwrap(), Preset::LmStudio);
         assert!(Preset::from_id("nope").is_err());
+    }
+
+    #[test]
+    fn mistral_preset_has_its_url_and_default_model() {
+        let mistral = ProviderConfig::from_preset(Preset::Mistral, Some("k"), None, None).unwrap();
+        assert_eq!(mistral.base_url, "https://api.mistral.ai/v1");
+        assert_eq!(mistral.model, "mistral-small-latest");
+        assert_eq!(mistral.api_key.as_deref(), Some("k"));
+        assert!(mistral.headers.is_empty());
+        assert!(
+            ProviderConfig::from_preset(Preset::Mistral, None, None, None)
+                .unwrap_err()
+                .0
+                .contains("Mistral needs an API key")
+        );
+        assert_eq!(Preset::from_id("mistral").unwrap(), Preset::Mistral);
+        assert_eq!(Preset::Mistral.id(), "mistral");
     }
 
     #[test]

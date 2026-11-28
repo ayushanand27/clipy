@@ -14,7 +14,9 @@ Clipy Local is not the Clipy app. The full Clipy app, with share links anyone
 can watch, AI with no keys to manage, search across all your recordings and
 team workspaces, is a separate download at
 [clipy.online/download](https://clipy.online/download). The two can be
-installed side by side.
+installed side by side. Clipy is also available for iPhone, iPad and
+Android, and in the browser with nothing to install (see
+[Get Clipy](../README.md#get-clipy)).
 
 ## Build it
 
@@ -52,6 +54,36 @@ The recorder encodes through FFmpeg 7.
   to the app. The recorder encodes H.264 with libx264 on Windows, so the build
   needs FFmpeg with x264.
 
+### Linux (compiles, does not record yet)
+
+Clipy Local compiles on Linux so that recording can be added there later;
+starting a recording says it is not supported on Linux yet. CI checks this on
+Ubuntu 24.04. To do the same check yourself, install Tauri's WebKitGTK stack,
+ALSA for audio devices, and the FFmpeg headers and libclang that the FFmpeg
+crates need:
+
+```bash
+sudo apt-get install pkg-config libclang-dev libwebkit2gtk-4.1-dev libasound2-dev \
+  libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev \
+  libavutil-dev libswresample-dev libswscale-dev
+```
+
+`src-tauri/.cargo/config.toml` points `FFMPEG_DIR` at the macOS FFmpeg
+folder, so on Linux point it at the system FFmpeg instead, as a folder with
+`include` and `lib` in it:
+
+```bash
+mkdir -p /tmp/ffmpeg
+ln -s /usr/include/x86_64-linux-gnu /tmp/ffmpeg/include
+ln -s /usr/lib/x86_64-linux-gnu /tmp/ffmpeg/lib
+pnpm install --frozen-lockfile && pnpm tauri:icon && pnpm run build
+cd src-tauri && FFMPEG_DIR=/tmp/ffmpeg cargo check --locked
+```
+
+Ubuntu 24.04 ships FFmpeg 6.1, not the FFmpeg 7 the macOS and Windows builds
+use. That is enough for a compile check; recording on Linux will need its own
+look at the FFmpeg version.
+
 ### macOS permissions
 
 A self-built app is signed ad hoc. macOS ties the Screen Recording and
@@ -61,16 +93,60 @@ Security.
 
 ## Test it
 
+Not every step runs on every OS. From `desktop/`, after
+`pnpm install --frozen-lockfile`:
+
+| Step | macOS | Linux | Windows |
+|---|---|---|---|
+| `pnpm exec tsc --noEmit` | Yes | Yes | Yes |
+| `node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs` | Yes | Yes (the Apple Speech test is skipped) | Not run in CI |
+| The three crates (below) | Yes | Yes | Not run in CI |
+| `bash scripts/test-rust.sh --locked --lib` (the app's Rust tests) | Yes | No | No: a compile check only (below) |
+
+The crates in `src-tauri/crates/` are their own workspaces and need nothing
+beyond Rust. Run them as CI does:
+
 ```bash
-pnpm exec tsc --noEmit
-bash scripts/test-rust.sh --locked --lib   # finds the FFmpeg framework for you
-node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+(cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+(cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 ```
 
-`src-tauri/crates/clipy-local-moments` (moment selection),
-`src-tauri/crates/clipy-local-stt` (transcription) and
-`src-tauri/crates/clipy-local-edition` are separate crates with their own
-`cargo test`.
+`clipy-local-stt` runs with `--no-default-features` because its default
+features build the on-device engine (sherpa-onnx), whose build script
+downloads an archive.
+
+### macOS only
+
+```bash
+pnpm setup:native-deps                      # once: downloads the FFmpeg framework
+bash scripts/test-rust.sh --locked --lib    # finds the FFmpeg framework for you
+```
+
+`scripts/test-rust.sh` runs `cargo test` for the app itself, with
+`DYLD_FALLBACK_LIBRARY_PATH` pointing at the FFmpeg framework that
+`pnpm setup:native-deps` downloads. That framework exists only for macOS
+(`setup:native-deps` does nothing elsewhere), so on Linux and Windows the
+script stops with a message instead. Two encoder tests check their output
+with ffprobe (`brew install ffmpeg`).
+
+### Windows
+
+CI compiles the app on Windows but runs no Rust tests there. To do the same
+check: set `FFMPEG_DIR` to a shared FFmpeg 7 build (see FFmpeg above), then
+from `desktop/`:
+
+```bash
+pnpm tauri:icon
+pnpm run build
+node scripts/stage-ffmpeg-dlls.mjs
+node scripts/stage-segmentation-assets.mjs
+node scripts/stage-sherpa-onnx.mjs    # prints SHERPA_ONNX_ARCHIVE_DIR=...; set it in your environment
+cd src-tauri && cargo check --locked
+```
+
+`pnpm exec tsc --noEmit` works on Windows too. The node tests and the three
+crates are not run on Windows in CI.
 
 ## Drive it from an agent
 
@@ -97,7 +173,7 @@ Everything, unless you choose otherwise in Settings:
 | Choice | What leaves your machine |
 |---|---|
 | No model provider, on-device transcription | Nothing. |
-| A model provider for spoken moments (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked and a bounded sample of pointer and key events go to that provider. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`). |
+| A model provider for spoken moments (OpenRouter, OpenAI, Gemini, Groq, Mistral or a custom URL) | The transcript text, the labels of what you clicked and a bounded sample of pointer and key events go to that provider. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`). |
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider. |
 

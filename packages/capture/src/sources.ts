@@ -170,7 +170,12 @@ export async function listAvfoundation(run: Runner = realRunner, env: NodeJS.Pro
 // Windows
 // ---------------------------------------------------------------------------
 
-/** `ffmpeg -f dshow -list_devices true -i dummy` (stderr), old and new formats. */
+/**
+ * `ffmpeg -f dshow -list_devices true -i dummy` (stderr), old and new formats.
+ * The new format tags each device with all its media types, e.g.
+ * `"Cam Link 4K" (audio, video)`, or `(none)`; every device whose types
+ * include audio is listed.
+ */
 export function parseDshowAudioDevices(text: string): string[] {
   const out: string[] = [];
   let legacyAudio = false;
@@ -178,9 +183,9 @@ export function parseDshowAudioDevices(text: string): string[] {
     if (/DirectShow audio devices/i.test(line)) legacyAudio = true;
     else if (/DirectShow video devices/i.test(line)) legacyAudio = false;
     if (/Alternative name/i.test(line)) continue;
-    const tagged = /\]\s+"(.+)"\s+\((audio|video|none)\)\s*$/.exec(line);
+    const tagged = /\]\s+"(.+)"\s+\(([a-z]+(?:,\s*[a-z]+)*)\)\s*$/.exec(line);
     if (tagged) {
-      if (tagged[2] === "audio") out.push(tagged[1]);
+      if (tagged[2].split(",").some((type) => type.trim() === "audio")) out.push(tagged[1]);
       continue;
     }
     const legacy = /\]\s+"(.+)"\s*$/.exec(line);
@@ -238,10 +243,13 @@ export async function listDshowAudio(run: Runner = realRunner, env: NodeJS.Proce
 
 export type ParsedSource = { kind: "display"; index: number } | { kind: "window"; id: number };
 
-/** "display:0" / "0" / "window:0x1a00003". */
+/**
+ * "display:0" / "0" / "window:0x1a00003". Both prefixes and hex digits are
+ * read in any case ("Display:1", "WINDOW:0X1A"), so a hand-typed id works.
+ */
 export function parseSourceId(id: string | undefined): ParsedSource {
   if (id === undefined || id === "" || id === "main") return { kind: "display", index: 0 };
-  const display = /^(?:display:)?(\d+)$/.exec(id);
+  const display = /^(?:display:)?(\d+)$/i.exec(id);
   if (display) return { kind: "display", index: Number(display[1]) };
   const window = /^window:(0x[0-9a-f]+|\d+)$/i.exec(id);
   if (window) return { kind: "window", id: window[1].startsWith("0x") || window[1].startsWith("0X") ? parseInt(window[1], 16) : Number(window[1]) };

@@ -3,9 +3,10 @@
  * child process (see localWorker.ts). Nothing leaves the machine.
  */
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { throwIfAborted } from "./audio.js";
 import {
@@ -63,7 +64,12 @@ export class ModelNotInstalledError extends Error {
   }
 }
 
-function recognizerConfig(model: LocalModelId, dir: string, threads: number): unknown {
+/**
+ * The sherpa-onnx recognizer config. Whisper takes the spoken language
+ * (ISO 639-1); "" lets it detect the language per piece. Parakeet
+ * (english-fast) is English only and takes none.
+ */
+export function recognizerConfig(model: LocalModelId, dir: string, threads: number, language?: string): unknown {
   const p = modelFilePaths(model, dir);
   const common = { tokens: p["tokens.txt"], numThreads: threads, provider: "cpu", debug: 0 };
   return {
@@ -71,15 +77,31 @@ function recognizerConfig(model: LocalModelId, dir: string, threads: number): un
     modelConfig:
       model === "english-fast"
         ? { ...common, nemoCtc: { model: p["model.int8.onnx"] } }
-        : { ...common, whisper: { encoder: p["encoder.int8.onnx"], decoder: p["decoder.int8.onnx"], language: "", task: "transcribe" } },
+        : { ...common, whisper: { encoder: p["encoder.int8.onnx"], decoder: p["decoder.int8.onnx"], language: language ?? "", task: "transcribe" } },
   };
 }
 
 function workerPath(): { path: string; execArgv: string[] } {
   const js = fileURLToPath(new URL("./localWorker.js", import.meta.url));
   if (existsSync(js)) return { path: js, execArgv: [] };
-  // Running from source (tests): Node 22.18+ strips the type annotations itself.
-  return { path: fileURLToPath(new URL("./localWorker.ts", import.meta.url)), execArgv: ["--no-warnings"] };
+  // Running from source (tests). Node 22.18+ strips the type annotations itself.
+  const ts = fileURLToPath(new URL("./localWorker.ts", import.meta.url));
+  if ((process.features as { typescript?: unknown }).typescript) return { path: ts, execArgv: ["--no-warnings"] };
+  // Older Node (20.x, early 22.x) cannot run .ts, so transpile it with the dev
+  // TypeScript into the package's node_modules cache, where it still resolves
+  // the package's own dependencies.
+  const out = fileURLToPath(new URL("../node_modules/.cache/clipy-transcribe/localWorker.mjs", import.meta.url));
+  const require = createRequire(import.meta.url);
+  const typescript = require("typescript") as typeof import("typescript");
+  const { outputText } = typescript.transpileModule(readFileSync(ts, "utf8"), {
+    compilerOptions: { module: typescript.ModuleKind.ESNext, target: typescript.ScriptTarget.ES2022 },
+  });
+  mkdirSync(dirname(out), { recursive: true });
+  // Write then rename, so a child started meanwhile never reads half a file.
+  const tmp = `${out}.${process.pid}.tmp`;
+  writeFileSync(tmp, outputText);
+  renameSync(tmp, out);
+  return { path: out, execArgv: [] };
 }
 
 interface PieceAnswer {
@@ -174,7 +196,11 @@ export async function transcribeLocal(
   model: LocalModelId,
   modelDir?: string,
   speechEngine?: string,
+  language?: string,
 ): Promise<EngineOutput> {
+  if (model === "english-fast" && language && language !== "en") {
+    throw new Error(`The "english-fast" model transcribes only English, so it cannot use the language "${language}": choose the multilingual model.`);
+  }
   const status = modelStatus(model, modelDir);
   if (!status.installed) throw new ModelNotInstalledError(model);
   const engine = resolveEngine(speechEngine);
@@ -199,7 +225,7 @@ export async function transcribeLocal(
 
   const threads = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
   const job: Job = {
-    config: recognizerConfig(model, status.dir, threads),
+    config: recognizerConfig(model, status.dir, threads, language),
     engine,
     wav: { path: input.wavPath, dataOffset: input.info.dataOffset, dataBytes: input.info.dataBytes, sampleRate: input.info.sampleRate },
   };
@@ -260,7 +286,7 @@ export async function transcribeLocal(
   gaps.sort((a, b) => a.startMs - b.startMs);
   input.onProgress?.(1);
 
-  let language: string | undefined = model === "english-fast" ? "en" : undefined;
-  if (model === "multilingual" && langs.size > 0) language = [...langs.entries()].sort((a, b) => b[1] - a[1])[0][0];
-  return { segments, engine: `local:${model}`, language, gaps };
+  let reported: string | undefined = model === "english-fast" ? "en" : language;
+  if (model === "multilingual" && langs.size > 0) reported = [...langs.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  return { segments, engine: `local:${model}`, language: reported, gaps };
 }

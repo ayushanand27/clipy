@@ -106,6 +106,32 @@ describe("Windows parsers", () => {
     expect(parseDshowAudioDevices(DSHOW_LEGACY)).toEqual(["Microphone (USB Audio)"]);
   });
 
+  it("lists dshow devices whose media types include audio, in CRLF output", () => {
+    // Recent ffmpeg prints every media type of a device: a capture card or a
+    // webcam with a built-in mic is "(audio, video)" or "(video, audio)".
+    const out = [
+      '[dshow @ 0000020b8f6f5a40] "Integrated Camera" (video)',
+      '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_04f2"',
+      '[dshow @ 0000020b8f6f5a40] "Cam Link 4K" (audio, video)',
+      '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_0fd9"',
+      '[dshow @ 0000020b8f6f5a40] "USB Capture HDMI" (video, audio)',
+      '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_2935"',
+      '[dshow @ 0000020b8f6f5a40] "Odd Device" (unknown)',
+      '[dshow @ 0000020b8f6f5a40] "Odd Audio Device" (unknown, audio)',
+      '[dshow @ 0000020b8f6f5a40] "Silent Thing" (none)',
+      '[dshow @ 0000020b8f6f5a40] "Microphone (Realtek(R) Audio)" (audio)',
+      '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_cm_{33D9A762}\\wave_{A1B2}"',
+      "dummy: Immediate exit requested",
+      "",
+    ].join("\r\n");
+    expect(parseDshowAudioDevices(out)).toEqual(["Cam Link 4K", "USB Capture HDMI", "Odd Audio Device", "Microphone (Realtek(R) Audio)"]);
+  });
+
+  it("reads the existing dshow samples with CRLF line endings too", () => {
+    expect(parseDshowAudioDevices(DSHOW_NEW.replace(/\n/g, "\r\n"))).toEqual(["Microphone Array (Realtek(R) Audio)", "Headset (Jabra Evolve2 65)"]);
+    expect(parseDshowAudioDevices(DSHOW_LEGACY.replace(/\n/g, "\r\n"))).toEqual(["Microphone (USB Audio)"]);
+  });
+
   it("reads the screens line, as an array or a single object", () => {
     const two = parseScreensLine(
       'noise\r\nS [{"name":"\\\\\\\\.\\\\DISPLAY2","x":-1920,"y":0,"width":1920,"height":1080,"primary":false},{"name":"\\\\\\\\.\\\\DISPLAY1","x":0,"y":0,"width":2560,"height":1440,"primary":true}]\r\n',
@@ -133,8 +159,25 @@ describe("parseSourceId", () => {
     expect(parseSourceId("window:27262979")).toEqual({ kind: "window", id: 27262979 });
   });
 
+  it("reads both prefixes in any case", () => {
+    for (const prefix of ["DISPLAY", "Display", "dIsPlAy"]) {
+      expect(parseSourceId(`${prefix}:1`)).toEqual({ kind: "display", index: 1 });
+    }
+    for (const prefix of ["WINDOW", "Window", "wInDoW"]) {
+      expect(parseSourceId(`${prefix}:0x1a`)).toEqual({ kind: "window", id: 0x1a });
+      expect(parseSourceId(`${prefix}:26`)).toEqual({ kind: "window", id: 26 });
+    }
+    expect(parseSourceId("window:0X1A")).toEqual({ kind: "window", id: 0x1a });
+    expect(parseSourceId("Window:0x1aBc")).toEqual({ kind: "window", id: 0x1abc });
+  });
+
   it("rejects anything else", () => {
     expect(() => parseSourceId("screen-1")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("display:")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("Display:0x1")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("window:")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("window:0xzz")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("windows:1")).toThrow(/unknown capture source/);
   });
 });
 

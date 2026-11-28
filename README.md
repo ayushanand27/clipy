@@ -19,6 +19,8 @@
 	 |
 	<a href="CONTRIBUTING.md">Contribute</a>
 	 |
+	<a href="#get-clipy">iPhone, Android and web apps</a>
+	 |
 	<a href="https://clipy.online">Website</a>
 </p>
 
@@ -113,6 +115,9 @@ agent that reads files, or attach it in ChatGPT, Claude or Gemini.
                  screenshots and timestamps
 ```
 
+[How Clipy Local picks moments](docs/moments.md) explains each rule and its
+thresholds, so you know what to do while you record.
+
 [AREC](https://arecformat.org/spec) is an open format, version 1.4, with a
 public-domain (CC0) spec and an MIT validator, so any tool can write it and
 any agent can read it.
@@ -182,7 +187,10 @@ The full product docs live at [clipy.online/docs](https://clipy.online/docs).
 ## Record with the Clipy app
 
 1. Download Clipy from [clipy.online/download](https://clipy.online/download)
-   or add the [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl).
+   (desktop, iPhone, iPad and Android), add the
+   [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl),
+   or use Clipy in the browser at [clipy.online](https://clipy.online), with
+   nothing to install.
 2. Pick a tab, window or screen, and turn the camera and mic on or off.
 3. Record and talk. Draw on the page, or hold Control in the desktop app to
    highlight what you mean.
@@ -212,18 +220,37 @@ Everything in this repository runs on hardware you own. There is no server to
 stand up: recordings, transcripts, screenshots and the AREC stay in a folder
 on your machine, and your agent reads them from disk.
 
-The fastest way to run it is the CLI with `--local`:
+The fastest way to run it is the CLI with `--local`. You need Node.js 18.17
+or newer and `ffmpeg` on your `PATH` (`brew install ffmpeg`,
+`sudo apt install ffmpeg`, or set `CLIPY_FFMPEG` to its path).
 
 ```bash
 npm i -g @clipy/cli
-clipy models download english-fast          # on-device speech, one-time download
+clipy models download english-fast          # on-device speech, one-time download (about 104 MB)
 clipy speech install                        # the engine that runs it (about 35 MB)
-clipy record --local --max 120              # press Enter or Ctrl-C to stop
+clipy record --local --mic --max 120        # press Enter or Ctrl-C to stop
 ```
 
 The last line prints the path of `recording.arec`. Give that path to your
-agent. `clipy context import demo.mov --local` does the same for a video file,
-and `clipy local status` shows your settings.
+agent. The microphone is off unless you pass `--mic`: without it the take has
+no audio track and no spoken transcript. `clipy context import demo.mov --local`
+does the same for a video file, and `clipy local status` shows your settings
+and what is missing.
+
+Tested on Ubuntu 24.04 with Node 22 and ffmpeg 6.1, in a container with no
+microphone.
+
+If a step fails:
+
+- `ffmpeg was not found`: install ffmpeg, or set `CLIPY_FFMPEG`.
+- Linux, `no X display to record: DISPLAY is unset`: run it in an X11
+  session, or add `--virtual-display` to record a private display (servers,
+  containers, CI). That needs Xvfb (`sudo apt install xvfb`).
+- Linux, `--mic` fails with `Error opening input file default`: no
+  PulseAudio or PipeWire server is running, so there is no microphone to
+  record. Start one, or import a file you recorded elsewhere.
+- The AREC says "The recording has no audio track": the take was recorded
+  without `--mic`.
 
 To let a model pick spoken moments too ("this button", "it breaks here"), point
 Clipy at a model you run yourself:
@@ -234,9 +261,12 @@ export CLIPY_MODEL=<model you pulled>
 clipy record --local
 ```
 
-Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
+Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`, `mistral`)
 with `CLIPY_MODEL_API_KEY`, or save the choice with
 `clipy local setup --model-provider ...`.
+
+[Fully offline setup](docs/offline.md) walks through Ollama or LM Studio with
+on-device transcription, and how to check that nothing leaves your machine.
 
 ### Deployment options
 
@@ -295,24 +325,41 @@ take an agent starts asks for your consent in the app.
 | `packages/moments` | Picks the moments worth a screenshot. Rules on your machine find highlights, drawings, clicks and pauses; with a model it also finds what you pointed at while talking. |
 | `packages/config` | Settings: which model picks spoken moments and how recordings are transcribed, from a config file and env vars. |
 | `packages/capture` | Records the screen with ffmpeg on macOS, Windows and Linux, with a pointer and click sidecar where the OS allows it. |
-| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini. |
+| `packages/transcribe` | Turns speech into timestamped segments: downloadable on-device models, or your own key for OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Speechmatics. |
 | `plugins/watch` | The Claude Code plugin that lets an agent watch any video. |
 | `plugins/record` | The Claude Code plugin that records your Mac or Windows screen so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
 
+### Plan moments from a sample
+
+`examples/plan-moments.mjs` runs the moment planner on the synthetic sample in
+`packages/moments/test/fixtures/flare-sample.json`, with rules only, so nothing
+leaves your machine:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+node examples/plan-moments.mjs
+```
+
+It prints each moment's time, its source (`flare`, `click` and so on) and its
+caption. The script builds the planner input the way the package's tests and
+the desktop app do, so it is a starting point for calling `planMoments` from
+your own code.
+
 ## Where your data goes
 
 Moment selection works with no key at all. To add spoken cues, point it at any
-OpenAI-compatible endpoint: OpenRouter, OpenAI, Google Gemini, Groq, or a model
+OpenAI-compatible endpoint: OpenRouter, OpenAI, Google Gemini, Groq, Mistral, or a model
 running on your machine with Ollama or LM Studio.
 
 | Choice | What leaves your machine |
 |---|---|
 | No model provider and on-device transcription | Nothing. |
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
-| A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
+| A model provider (OpenRouter, OpenAI, Gemini, Groq, Mistral or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
 | On-device transcription | Nothing: the audio stays on your machine. |
-| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs or Gemini) | The audio goes to that provider, under its terms. |
+| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Speechmatics) | The audio goes to that provider, under its terms. |
 
 ## Contribute
 

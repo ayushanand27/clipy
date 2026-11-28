@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseSilencedetectOutput, type SilenceSpan } from "./chunking.js";
@@ -82,6 +83,40 @@ export class NoAudioTrackError extends Error {
   }
 }
 
+/** What ffmpeg says when it cannot open an input, and how we say it. */
+const INPUT_PROBLEMS: Array<[RegExp, string]> = [
+  [/No such file or directory/i, "does not exist"],
+  [/Invalid data found when processing input/i, "is not a video or audio file"],
+  [/Is a directory/i, "is a folder"],
+  [/Permission denied/i, "cannot be opened: permission denied"],
+];
+
+/**
+ * Why ffmpeg could not open `inputPath`, as a short message, or null when its
+ * stderr does not say. Only lines about the input are read ("Error opening
+ * input", or older ffmpeg's "<input>: <reason>"), so a problem writing the
+ * output is not blamed on the input. Never returns ffmpeg's own text.
+ */
+function inputProblem(inputPath: string, stderr: string): string | null {
+  const input = ffmpegInput(inputPath);
+  const lines = stderr.split(/\r?\n/).filter((l) => /Error opening input/i.test(l) || l.startsWith(`${input}:`));
+  for (const [re, problem] of INPUT_PROBLEMS) {
+    if (!lines.some((l) => re.test(l))) continue;
+    // Windows refuses to open a folder with "Permission denied", not "Is a directory".
+    if (problem.endsWith("permission denied") && isFolder(inputPath)) return `${inputPath} is a folder`;
+    return `${inputPath} ${problem}`;
+  }
+  return null;
+}
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 const DURATION_RE = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
 
 /**
@@ -95,6 +130,8 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
   const hasAudio = /Stream #\d+:\d+[^\n]*: Audio:/.test(header.stderr);
   const m = DURATION_RE.exec(header.stderr);
   if (m) return { durationSec: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), hasAudio };
+  const problem = inputProblem(inputPath, header.stderr);
+  if (problem) throw new Error(problem);
   if (/No such file|Invalid data found|Permission denied|Error opening input/i.test(header.stderr)) {
     throw new Error(`ffmpeg could not read ${inputPath}`);
   }
@@ -134,7 +171,7 @@ export async function extractAudio(inputPath: string, outWavPath: string, signal
   );
   if (code !== 0) {
     if (/does not contain any stream|Output file #0 does not contain|matches no streams/i.test(stderr)) throw new NoAudioTrackError(inputPath);
-    throw new Error(`ffmpeg could not read the audio in ${inputPath} (exit ${code})`);
+    throw new Error(inputProblem(inputPath, stderr) ?? `ffmpeg could not read the audio in ${inputPath} (exit ${code})`);
   }
 }
 

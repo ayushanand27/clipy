@@ -1,0 +1,186 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "preset": {
+              "type": "string",
+              "enum": [
+                "openrouter",
+                "openai",
+                "gemini",
+                "groq",
+                "mistral",
+                "ollama",
+                "lmstudio",
+                "custom"
+              ],
+              "description": "Which provider. custom is any other OpenAI-compatible endpoint."
+            },
+            "apiKey": {
+              "description": "Required for openrouter, openai, gemini and groq.",
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "description": "Defaults per preset; required for ollama, lmstudio and custom.",
+              "type": "string",
+              "minLength": 1
+            },
+            "baseUrl": {
+              "description": "An http:// or https:// URL. Required for custom. For a preset, replaces its URL (for example Ollama on another host).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "preset"
+          ],
+          "additionalProperties": false,
+          "description": "The provider that reads the transcript for spoken cues. null means rules only, and nothing leaves the machine."
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "transcription": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "local"
+            },
+            "model": {
+              "type": "string",
+              "enum": [
+                "english-fast",
+                "multilingual"
+              ]
+            },
+            "language": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "groq"
+              ]
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "language": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "apiKey"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "openai-compatible"
+            },
+            "baseUrl": {
+              "type": "string"
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "language": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "baseUrl",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "deepgram",
+                "assemblyai",
+                "elevenlabs",
+                "gemini",
+                "speechmatics"
+              ]
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "language": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "apiKey"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "How recordings are transcribed. Defaults to the local \"English, fast\" model. openai and groq are shorthands for their OpenAI-compatible endpoints."
+    }
+  },
+  "additionalProperties": {},
+  "title": "Clipy local edition settings (config.json)"
+}

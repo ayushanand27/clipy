@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { readTar } from "./tar.js";
 import type { LocalModelId } from "./types.js";
@@ -119,7 +119,11 @@ export const LOCAL_MODELS: Record<LocalModelId, LocalModel> = {
 
 const MARKER = ".installed.json";
 
-/** Platform cache folder for models: `~/.cache/clipy-local/models` on Linux. */
+/**
+ * Platform cache folder for models: `~/.cache/clipy-local/models` on Linux, or
+ * under `$XDG_CACHE_HOME` when that is an absolute path (the XDG spec says to
+ * ignore relative values, as the desktop app does).
+ */
 export function defaultModelDir(): string {
   const home = homedir();
   if (process.platform === "win32") {
@@ -127,7 +131,8 @@ export function defaultModelDir(): string {
     return join(base, "clipy-local", "models");
   }
   if (process.platform === "darwin") return join(home, "Library", "Caches", "clipy-local", "models");
-  const base = process.env.XDG_CACHE_HOME || join(home, ".cache");
+  const xdg = process.env.XDG_CACHE_HOME;
+  const base = xdg && isAbsolute(xdg) ? xdg : join(home, ".cache");
   return join(base, "clipy-local", "models");
 }
 
@@ -154,8 +159,17 @@ export function modelStatus(model: LocalModelId, modelDir?: string): { installed
   return { installed, dir };
 }
 
+/**
+ * A download size for people: whole KB under 1 MB, whole MB under 1 GB, GB
+ * with one decimal above. The unit is picked after rounding, so 999,999
+ * bytes reads "1 MB", not "1000 KB".
+ */
 export function formatBytes(n: number): string {
-  return `${Math.round(n / 1_000_000)} MB`;
+  const kb = Math.round(n / 1_000);
+  if (kb < 1_000) return `${kb} KB`;
+  const mb = Math.round(n / 1_000_000);
+  if (mb < 1_000) return `${mb} MB`;
+  return `${(n / 1_000_000_000).toFixed(1)} GB`;
 }
 
 export class ChecksumError extends Error {

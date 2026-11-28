@@ -128,6 +128,74 @@
       "pitch": "Want share links anyone can watch, AI with no keys to manage and team workspaces? That is the full {fullApp} app, a separate download.",
       "button": "Get {fullApp}"
     },
+    "settings": {
+      "sectionTitle": "AI and transcription",
+      "loading": "Loading settings…",
+      "save": "Save",
+      "saving": "Saving…",
+      "saveMomentsLabel": "Save moment selection",
+      "saveTranscriptionLabel": "Save transcription",
+      "privacyWindows": "With no model provider and a downloaded transcription model, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
+      "privacyMac": "With no model provider and Apple Speech, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
+      "key": {
+        "saved": "{label} saved",
+        "replace": "Replace",
+        "replaceLabel": "Replace {label}",
+        "optional": "{label} (optional)",
+        "keepSaved": "Keep the saved key",
+        "removeHint": "Leave empty and save to remove it."
+      },
+      "moments": {
+        "title": "Moment selection",
+        "subtitle": "Rules pick moments from your clicks, Flare and drawing. A model can also pick the moments you point out while talking.",
+        "rulesOnly": "Rules only",
+        "customUrl": "Custom URL",
+        "apiKey": "API key",
+        "model": "Model",
+        "modelDefault": "Model (default {model})",
+        "modelName": "Model name",
+        "baseUrl": "Base URL",
+        "baseUrlDefault": "Base URL (default {url})",
+        "baseUrlExample": "Base URL, for example {url}",
+        "savedRules": "Saved. Moments come from rules only.",
+        "savedProvider": "Saved. {provider} picks spoken cues from the next recording."
+      },
+      "transcription": {
+        "title": "Transcription",
+        "subtitleMac": "On this Mac with Apple Speech, while you record. The audio never leaves this Mac.",
+        "subtitleWindows": "A downloaded model transcribes on this PC. A provider key sends the audio to that provider instead.",
+        "appleSpeech": "On this Mac (Apple Speech)",
+        "englishFast": "English, fast (download, about 104 MB)",
+        "multilingual": "All languages (download, about 161 MB)",
+        "yourKey": "{provider} (your key)",
+        "keyLabel": "{provider} API key",
+        "model": "Transcription model",
+        "modelPlaceholder": "Model (optional, the provider's default otherwise)",
+        "saved": "Saved. Used from the next recording."
+      },
+      "download": {
+        "installed": "Downloaded. Transcribes on this {device}.",
+        "checking": "Checking the download…",
+        "progress": "Downloading {received} of {total}",
+        "starting": "Downloading {total}…",
+        "progressLabel": "Model download",
+        "notDownloaded": "Not downloaded yet ({size}).",
+        "button": "Download",
+        "cancel": "Cancel",
+        "cancelling": "Cancelling…",
+        "cancelLabel": "Cancel the download",
+        "cancellingLabel": "Cancelling the download"
+      },
+      "about": {
+        "title": "About",
+        "version": "Version {version} · source and setup notes",
+        "source": "Source and setup notes",
+        "whatsNew": "What's new",
+        "whatsNewHint": "New features, and a place to try each one",
+        "releases": "Releases",
+        "releasesHint": "New versions of Clipy"
+      }
+    },
     "empty": "No local recordings yet"
   },
   "whatsNewCard": {

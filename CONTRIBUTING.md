@@ -78,6 +78,11 @@ pnpm test
 The capture package's real-recording tests run only on Linux with Xvfb and an
 ffmpeg that has x11grab and libx264 (`sudo apt-get install ffmpeg xvfb xauth
 libxtst6`); elsewhere they are skipped and the rest of the suite still runs.
+The transcribe package's tests that read real media build their fixtures with
+ffmpeg (with libx264 and the aac encoder, as in most builds). They use the
+ffmpeg on PATH, or the one `CLIPY_FFMPEG` points at, and are skipped when
+there is none. Its local-model tests in `local.integration.test.ts` also
+need a speech model and espeak-ng, and are skipped without them.
 The other packages run anywhere.
 
 `packages/moments/src/generated/` is generated from the code the hosted
@@ -92,25 +97,43 @@ the Command Line Tools. On Windows, Visual Studio Build Tools with the C++
 workload and a shared FFmpeg 7 build with `FFMPEG_DIR` pointing at it. Full
 build notes are in [desktop/README.md](desktop/README.md).
 
+On macOS and Linux (CI runs these on macOS; on Windows it runs only the
+type check and a compile check):
+
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
-pnpm tauri:icon
-pnpm setup:native-deps            # macOS: downloads the FFmpeg framework
 pnpm exec tsc --noEmit
-bash scripts/test-rust.sh --locked --lib
 node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+(cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+(cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
+```
+
+The three crates are their own workspaces. `clipy-local-stt` runs with
+`--no-default-features`, as CI does, because its default features build the
+on-device engine (sherpa-onnx).
+
+On macOS only, the app itself:
+
+```bash
+pnpm tauri:icon
+pnpm setup:native-deps            # downloads the FFmpeg framework
+bash scripts/test-rust.sh --locked --lib
 pnpm tauri:dev                    # run the desktop app
 ```
 
-The crates in `desktop/src-tauri/crates/` have their own `cargo test`.
+`scripts/test-rust.sh` needs the FFmpeg framework, which exists only for
+macOS, so it stops on other systems. On Windows, CI only compiles the app
+(`cargo check --locked`); the steps are in
+[desktop/README.md](desktop/README.md#windows).
 
 ## Pull requests
 
 - Keep each pull request to one change. Say what it does and how you tested
   it. Screenshots or a short recording help for anything visible.
 - CI runs the package tests on Linux, the desktop tests on macOS, and a
-  compile check on Windows. Run the relevant
+  compile check plus the Rust library tests on Windows. Run the relevant
   ones locally first.
 - Keep the privacy promise: with no model provider and on-device
   transcription, nothing leaves the machine. A change that sends data

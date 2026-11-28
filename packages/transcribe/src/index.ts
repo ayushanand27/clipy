@@ -19,6 +19,7 @@ import { transcribeDeepgram } from "./providers/deepgram.js";
 import { transcribeElevenLabs } from "./providers/elevenlabs.js";
 import { transcribeGemini } from "./providers/gemini.js";
 import { transcribeOpenAICompatible } from "./providers/openai.js";
+import { transcribeSpeechmatics } from "./providers/speechmatics.js";
 import type { TranscribeOptions, TranscribeResult, TranscriptGap, TranscriptionConfig } from "./types.js";
 
 export type {
@@ -34,6 +35,7 @@ export { extractAudio, NoAudioTrackError } from "./audio.js";
 export { defaultModelDir, downloadModel, LOCAL_MODELS, modelStatus, ChecksumError, DownloadTooLargeError, type LocalModel, type ModelFile } from "./models.js";
 export { ModelNotInstalledError } from "./local.js";
 export { ProviderError } from "./providers/http.js";
+export { toSrt, toVtt } from "./subtitles.js";
 
 /** Transcribe a video or audio file. The audio is extracted to a temporary folder that is always removed. */
 export async function transcribe(inputPath: string, config: TranscriptionConfig, options: TranscribeOptions = {}): Promise<TranscribeResult> {
@@ -81,7 +83,7 @@ function wholeFileGap(totalMs: number, reason: string): TranscriptGap[] {
 function runEngine(input: AudioInput, config: Exclude<TranscriptionConfig, { kind: "none" }>, options: TranscribeOptions): Promise<EngineOutput> {
   switch (config.kind) {
     case "local":
-      return transcribeLocal(input, config.model, options.modelDir, options.speechEngine);
+      return transcribeLocal(input, config.model, options.modelDir, options.speechEngine, config.language);
     case "openai-compatible":
       return transcribeOpenAICompatible(input, config);
     case "deepgram":
@@ -92,6 +94,8 @@ function runEngine(input: AudioInput, config: Exclude<TranscriptionConfig, { kin
       return transcribeElevenLabs(input, config);
     case "gemini":
       return transcribeGemini(input, config);
+    case "speechmatics":
+      return transcribeSpeechmatics(input, config);
     default: {
       const kind = (config as { kind?: unknown }).kind;
       throw new Error(`Unknown transcription kind "${String(kind)}"`);

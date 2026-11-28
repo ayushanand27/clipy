@@ -8,20 +8,26 @@
  *
  * | Env var | Overrides |
  * |---|---|
- * | `CLIPY_MODEL_PROVIDER` | `model.preset` (openrouter, openai, gemini, groq, ollama, lmstudio, custom) |
+ * | `CLIPY_MODEL_PROVIDER` | `model.preset` (openrouter, openai, gemini, groq, mistral, ollama, lmstudio, custom) |
  * | `CLIPY_MODEL_BASE_URL` | `model.baseUrl` |
  * | `CLIPY_MODEL_API_KEY` | `model.apiKey` |
  * | `CLIPY_MODEL` | `model.model` |
  * | `CLIPY_TRANSCRIBE` | `transcription.kind` |
  * | `CLIPY_TRANSCRIBE_API_KEY` | `transcription.apiKey` |
  * | `CLIPY_TRANSCRIBE_MODEL` | `transcription.model` |
- * | `CLIPY_TRANSCRIBE_BASE_URL` | `transcription.baseUrl` (OpenAI-compatible only) |
+ * | `CLIPY_TRANSCRIBE_BASE_URL` | `transcription.baseUrl` (OpenAI-compatible only; with nothing saved, picks it) |
+ * | `CLIPY_TRANSCRIBE_LANGUAGE` | `transcription.language` (ISO 639-1, such as en or ja) |
  * | `CLIPY_LOCAL_CONFIG` | the file's path |
+ *
+ * Unlike `CLIPY_MODEL_API_KEY`, a transcription key or hosted model name alone
+ * never picks a provider: with transcription local or off and `CLIPY_TRANSCRIBE`
+ * unset, it is an error that says to set `CLIPY_TRANSCRIBE`.
  *
  * A key saved in the file is only ever sent to the endpoint it was saved for.
  * When an env var switches to another provider, the saved key and model are
  * dropped; when it only moves the base URL, the saved key is dropped and the
- * model name is kept.
+ * model name is kept. The spoken language is kept in both cases: it is not a
+ * secret and belongs to the recordings, not to a provider.
  *
  * Nothing here prints or logs, and error messages never contain a key.
  * Telemetry is always off in this edition.
@@ -31,13 +37,16 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { dirname } from "node:path";
 import { PROVIDER_BASE_URLS, type ModelProvider } from "@clipy/moments";
 import { ConfigError } from "./errors.js";
+import { jsonErrorOffset } from "./json.js";
 import { configPath, envValue } from "./paths.js";
 import { presetProvider, TRANSCRIPTION_PRESETS } from "./presets.js";
 import {
   describeIssues,
   KEYED_TRANSCRIPTION_KINDS,
+  LANGUAGE_MESSAGE,
   LOCAL_TRANSCRIPTION_MODELS,
   MODEL_PRESETS,
+  normalizeLanguage,
   storedConfigSchema,
   TRANSCRIPTION_KINDS,
   type LocalTranscriptionModel,
@@ -52,6 +61,7 @@ export { ConfigError } from "./errors.js";
 export { configPath } from "./paths.js";
 export { DEFAULT_MODELS, presetProvider, TRANSCRIPTION_PRESETS } from "./presets.js";
 export {
+  LANGUAGE_CODES,
   LOCAL_TRANSCRIPTION_MODELS,
   MODEL_PRESETS,
   TRANSCRIPTION_KINDS,
@@ -64,13 +74,16 @@ export {
 } from "./schema.js";
 export type { ModelProvider } from "@clipy/moments";
 
-/** How recordings are transcribed, resolved and ready to use. */
+/**
+ * How recordings are transcribed, resolved and ready to use. `language` (ISO
+ * 639-1) is present only when the user set one; absent, the engine detects it.
+ */
 export type TranscriptionConfig =
   | { kind: "none" }
-  | { kind: "local"; model: LocalTranscriptionModel }
+  | { kind: "local"; model: LocalTranscriptionModel; language?: string }
   /** OpenAI, Groq or another OpenAI-compatible `/audio/transcriptions` endpoint. apiKey is "" when the server needs none. */
-  | { kind: "openai-compatible"; baseUrl: string; apiKey: string; model: string }
-  | { kind: (typeof KEYED_TRANSCRIPTION_KINDS)[number]; apiKey: string; model?: string };
+  | { kind: "openai-compatible"; baseUrl: string; apiKey: string; model: string; language?: string }
+  | { kind: (typeof KEYED_TRANSCRIPTION_KINDS)[number]; apiKey: string; model?: string; language?: string };
 
 export interface LocalConfig {
   /** null: rules only, nothing leaves the machine. */
@@ -102,15 +115,20 @@ function readStored(path: string): StoredFile {
     if (code === "ENOENT") return {};
     throw new ConfigError(`Cannot read the config file ${path} (${code ?? "unknown error"}).`);
   }
+  // Windows Notepad can save UTF-8 with a byte order mark, which JSON.parse rejects. Drop it before
+  // parsing, so error positions count from the first real character.
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
   if (!text.trim()) return {};
 
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    // V8's message can quote part of the file, which may hold a key. Keep only the position.
+    // V8's message can quote part of the file, which may hold a key. Keep only the position, and find
+    // it ourselves when the message has none (an unquoted value, a single-quoted string, ...).
     const position = /position (\d+)/.exec(String((error as Error).message))?.[1];
-    const where = position ? ` at ${lineAndColumn(text, Number(position))}` : "";
+    const offset = position ? Number(position) : jsonErrorOffset(text);
+    const where = offset >= 0 ? ` at ${lineAndColumn(text, offset)}` : "";
     throw new ConfigError(`The config file ${path} is not valid JSON${where}.`);
   }
   const parsed = storedConfigSchema.safeParse(raw);
@@ -165,6 +183,9 @@ function resolveModel(stored: StoredModel | null | undefined, env: NodeJS.Proces
   }
 }
 
+/** The kinds that send audio to an OpenAI-compatible endpoint, so take CLIPY_TRANSCRIBE_BASE_URL. */
+const OPENAI_COMPATIBLE_KINDS: readonly StoredTranscriptionKind[] = ["openai", "groq", "openai-compatible"];
+
 /** Where an OpenAI-compatible transcription draft would send audio, if anywhere. */
 function transcriptionBase(draft: { kind?: StoredTranscriptionKind; baseUrl?: string }): string | undefined {
   if (draft.kind === "openai" || draft.kind === "groq") return TRANSCRIPTION_PRESETS[draft.kind].baseUrl;
@@ -177,16 +198,30 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
   const envKey = envValue(env, "CLIPY_TRANSCRIBE_API_KEY");
   const envModel = envValue(env, "CLIPY_TRANSCRIBE_MODEL");
   const envBase = envValue(env, "CLIPY_TRANSCRIBE_BASE_URL");
+  const envLanguage = envValue(env, "CLIPY_TRANSCRIBE_LANGUAGE");
 
-  type Draft = { kind: StoredTranscriptionKind; apiKey?: string; model?: string; baseUrl?: string };
+  type Draft = { kind: StoredTranscriptionKind; apiKey?: string; model?: string; baseUrl?: string; language?: string };
   let draft: Draft = { ...(stored ?? DEFAULT_TRANSCRIPTION) };
+  // The spoken language survives the provider switches below, which drop the rest.
+  let language = draft.language;
+  if (envLanguage) {
+    const code = normalizeLanguage(envLanguage);
+    if (code === null) throw new ConfigError(`CLIPY_TRANSCRIBE_LANGUAGE ${LANGUAGE_MESSAGE}.`);
+    language = code;
+  }
   if (envKind) {
     const kind = oneOf(TRANSCRIPTION_KINDS, envKind, "CLIPY_TRANSCRIBE");
     if (kind !== draft.kind) draft = { kind };
   }
   if (envBase) {
-    if (envKind && !["openai", "groq", "openai-compatible"].includes(envKind)) {
-      throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${envKind}.`);
+    // The kind set in the env or the file. With neither, a base URL alone picks OpenAI-compatible.
+    const chosen = (envKind || stored) ? draft.kind : undefined;
+    if (!chosen) {
+      draft = { kind: "openai-compatible" };
+    } else if (!OPENAI_COMPATIBLE_KINDS.includes(chosen)) {
+      // Never move audio for a saved Deepgram, local, ... setting to another server without being told to.
+      const fix = envKind ? "" : ` Set CLIPY_TRANSCRIBE=openai-compatible to send audio there instead (config file: ${path}).`;
+      throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${chosen}.${fix}`);
     }
     // A different endpoint never inherits the saved key. The model name is kept.
     const model = draft.model ?? defaultTranscriptionModel(draft.kind);
@@ -194,8 +229,12 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
       ? { kind: "openai-compatible", baseUrl: envBase, apiKey: draft.apiKey, model }
       : { kind: "openai-compatible", baseUrl: envBase, model: draft.model };
   }
+  if (!envKind && (draft.kind === "local" || draft.kind === "none")) {
+    checkNoHostedSettings(draft.kind, envKey, envModel, stored ? `config file: ${path}` : "the default");
+  }
   if (envKey) draft.apiKey = envKey;
   if (envModel) draft.model = envModel;
+  const withLanguage = <T extends object>(config: T): T & { language?: string } => (language ? { ...config, language } : config);
 
   const needKey = (who: string) =>
     new ConfigError(
@@ -212,13 +251,19 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
           `The local transcription model must be one of ${LOCAL_TRANSCRIPTION_MODELS.join(", ")} (CLIPY_TRANSCRIBE_MODEL or "transcription.model", config file: ${path}).`,
         );
       }
-      return { kind: "local", model: model as LocalTranscriptionModel };
+      if (model === "english-fast" && language && language !== "en") {
+        throw new ConfigError(
+          `The local "english-fast" model transcribes only English, so it cannot use the language "${language}". ` +
+            `Choose the multilingual model (CLIPY_TRANSCRIBE_MODEL=multilingual or "transcription.model"), or unset the language (config file: ${path}).`,
+        );
+      }
+      return withLanguage({ kind: "local" as const, model: model as LocalTranscriptionModel });
     }
     case "openai":
     case "groq": {
       if (!draft.apiKey) throw needKey(draft.kind === "openai" ? "OpenAI" : "Groq");
       const preset = TRANSCRIPTION_PRESETS[draft.kind];
-      return { kind: "openai-compatible", baseUrl: preset.baseUrl, apiKey: draft.apiKey, model: draft.model ?? preset.model };
+      return withLanguage({ kind: "openai-compatible" as const, baseUrl: preset.baseUrl, apiKey: draft.apiKey, model: draft.model ?? preset.model });
     }
     case "openai-compatible": {
       if (!draft.baseUrl) {
@@ -231,14 +276,36 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
           `OpenAI-compatible transcription needs a model name. Set CLIPY_TRANSCRIBE_MODEL or "transcription.model" (config file: ${path}).`,
         );
       }
-      return { kind: "openai-compatible", baseUrl: draft.baseUrl, apiKey: draft.apiKey ?? "", model: draft.model };
+      return withLanguage({ kind: "openai-compatible" as const, baseUrl: draft.baseUrl, apiKey: draft.apiKey ?? "", model: draft.model });
     }
     default: {
       if (!draft.apiKey) throw needKey(draft.kind);
-      return draft.model
-        ? { kind: draft.kind, apiKey: draft.apiKey, model: draft.model }
-        : { kind: draft.kind, apiKey: draft.apiKey };
+      return withLanguage(draft.model ? { kind: draft.kind, apiKey: draft.apiKey, model: draft.model } : { kind: draft.kind, apiKey: draft.apiKey });
     }
+  }
+}
+
+/**
+ * A transcription key, or a model that is not a local one, set while transcription is local or off and
+ * CLIPY_TRANSCRIBE is unset. Unlike the model side, this never picks a provider: that would start
+ * sending audio somewhere the user did not name. So it is an error, which never shows the key.
+ */
+function checkNoHostedSettings(kind: "local" | "none", envKey: string | undefined, envModel: string | undefined, source: string) {
+  const state = `transcription is ${kind === "none" ? "off" : "local"} (${source})`;
+  const hosted = TRANSCRIPTION_KINDS.filter((k) => k !== "none" && k !== "local").join(", ");
+  if (envKey) {
+    throw new ConfigError(`CLIPY_TRANSCRIBE_API_KEY is set, but ${state}. Set CLIPY_TRANSCRIBE to the provider it is for (${hosted}).`);
+  }
+  if (!envModel) return;
+  const localModel = (LOCAL_TRANSCRIPTION_MODELS as readonly string[]).includes(envModel);
+  if (kind === "none") {
+    const to = localModel ? "local" : `the provider it is for (${hosted})`;
+    throw new ConfigError(`CLIPY_TRANSCRIBE_MODEL is set, but ${state}. Set CLIPY_TRANSCRIBE to ${to}.`);
+  }
+  if (!localModel) {
+    throw new ConfigError(
+      `CLIPY_TRANSCRIBE_MODEL must be a local model (${LOCAL_TRANSCRIPTION_MODELS.join(", ")}) while ${state}. For a hosted model, set CLIPY_TRANSCRIBE to its provider (${hosted}).`,
+    );
   }
 }
 
