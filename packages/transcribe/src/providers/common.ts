@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { BYTES_PER_SECOND, detectSilences, measureMeanVolume, readWavSlice, silenceThresholds, throwIfAborted, type WavInfo } from "../audio.js";
-import { mergePieces, planChunks, speechSecIn, trimToSpeech, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
+import { clampSegments, mergePieces, planChunks, speechSecIn, trimToSpeech, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
 import type { TranscriptGap, TranscriptSegment } from "../types.js";
 
 /** What every engine is handed: the extracted 16 kHz mono WAV and a way to find its silences. */
@@ -134,7 +134,8 @@ export async function runInPieces(
       plan.length === 1 ? await readFile(input.wavPath) : await readWavSlice(input.wavPath, input.info, p.extractStartSec, p.extractDurSec);
     const out = await run(wav, p.extractDurSec);
     language ??= out.language;
-    pieces.push({ plan: p, segments: out.segments });
+    // Providers can report times outside the piece; keep them inside it.
+    pieces.push({ plan: p, segments: clampSegments(out.segments, p.extractDurSec) });
     input.onProgress?.((i + 1) / plan.length);
   }
   return { segments: mergePieces(pieces), language, gaps };
