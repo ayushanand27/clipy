@@ -525,21 +525,79 @@ async fn one_attempt(
     serde_json::from_str(strip_code_fence(text)).map_err(|_| PlannerError::Unparseable { status })
 }
 
-/// The JSON inside a ```json fence, or the text itself.
+/// The JSON inside a ```json fence, or the text itself (`stripCodeFence`):
+/// - the whole answer is one fence: its inside;
+/// - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
+///   string in it holds backticks);
+/// - prose around a fence, as local models often answer ("Here are the
+///   moments:" and then a ```json block): the inside of the first fence,
+///   which ends at the first run of three or more backticks that ends a line,
+///   or else at the next ```.
+///
+/// Both implementations are tested against tests/code-fences.json.
 fn strip_code_fence(text: &str) -> &str {
-    let t = text.trim_start_matches(js::is_space);
-    let Some(rest) = t.strip_prefix("```") else {
+    if let Some(inner) = whole_fence(text) {
+        return inner;
+    }
+    if text
+        .trim_start_matches(js::is_space)
+        .starts_with(['{', '['])
+    {
         return text;
-    };
+    }
+    first_fence(text).unwrap_or(text)
+}
+
+/// What follows an opening fence: an optional `json` tag (any case), then spaces.
+fn after_opening_fence(rest: &str) -> &str {
     let rest = match rest.get(..4) {
         Some(tag) if tag.eq_ignore_ascii_case("json") => &rest[4..],
         _ => rest,
     };
-    let rest = rest.trim_start_matches(js::is_space);
-    let Some(inner) = rest.trim_end_matches(js::is_space).strip_suffix("```") else {
-        return text;
+    rest.trim_start_matches(js::is_space)
+}
+
+/// `/^\s*```(?:json)?\s*([\s\S]*?)\s*`{3,}\s*$/i`: a fence around the whole
+/// answer, closed by three or more backticks.
+fn whole_fence(text: &str) -> Option<&str> {
+    let rest = text.trim_start_matches(js::is_space).strip_prefix("```")?;
+    let rest = after_opening_fence(rest).trim_end_matches(js::is_space);
+    let inner = rest.trim_end_matches('`');
+    if rest.len() - inner.len() < 3 {
+        return None;
+    }
+    Some(inner.trim_end_matches(js::is_space))
+}
+
+/// The first fence anywhere in the answer:
+/// `/```(?:json)?\s*([\s\S]*?)\s*`{3,}[^\S\n]*(?:\n|$)/i`, closed by the first
+/// run of three or more backticks that ends a line, or else
+/// `/```(?:json)?\s*([\s\S]*?)\s*```/i`, closed by the next ```. JSON keeps
+/// newlines out of its strings, so backticks inside a string never end a line
+/// and never close the fence early.
+fn first_fence(text: &str) -> Option<&str> {
+    let open = text.find("```")?;
+    let rest = after_opening_fence(&text[open + 3..]);
+    let bytes = rest.as_bytes();
+    // Each whole run of three or more backticks, as (start, end).
+    let mut runs = (0..bytes.len())
+        .filter(|&at| bytes[at] == b'`' && (at == 0 || bytes[at - 1] != b'`'))
+        .map(|start| {
+            let len = bytes[start..].iter().take_while(|&&b| b == b'`').count();
+            (start, start + len)
+        })
+        .filter(|&(start, end)| end - start >= 3);
+    let ends_line = |end: usize| {
+        let mut after = rest[end..]
+            .chars()
+            .skip_while(|&c| c != '\n' && js::is_space(c));
+        matches!(after.next(), None | Some('\n'))
     };
-    inner.trim_end_matches(js::is_space)
+    let close = runs
+        .find(|&(_, end)| ends_line(end))
+        .map(|(start, _)| start)
+        .or_else(|| rest.find("```"))?;
+    Some(rest[..close].trim_end_matches(js::is_space))
 }
 
 /// Validate the model's spoken cues (`parseLocalMoments`): an object with
@@ -699,14 +757,23 @@ impl Future for Sleep {
 mod tests {
     use super::*;
 
+    /// The cases `stripCodeFence` in packages/moments is tested against too
+    /// (packages/moments/test/codeFence.test.ts reads the same file).
     #[test]
     fn fences_are_stripped_like_the_typescript_regex() {
-        assert_eq!(strip_code_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
-        assert_eq!(strip_code_fence("  ```JSON {} ```  "), "{}");
-        assert_eq!(strip_code_fence("```\n[]\n```"), "[]");
-        assert_eq!(strip_code_fence("{}"), "{}");
-        assert_eq!(strip_code_fence("```{}"), "```{}");
-        assert_eq!(strip_code_fence("``````"), "");
+        let cases: Value = serde_json::from_str(include_str!("../tests/code-fences.json")).unwrap();
+        let cases = cases.as_array().unwrap();
+        assert!(
+            cases.len() >= 20,
+            "expected the shared cases, found {}",
+            cases.len()
+        );
+        for case in cases {
+            let name = case["case"].as_str().unwrap();
+            let answer = case["answer"].as_str().unwrap();
+            let json = case["json"].as_str().unwrap();
+            assert_eq!(strip_code_fence(answer), json, "{name}");
+        }
     }
 
     #[test]
