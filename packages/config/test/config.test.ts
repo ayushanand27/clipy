@@ -97,6 +97,10 @@ describe("presets", () => {
     const config = loadConfig({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json"), CLIPY_MODEL_PROVIDER: "mistral", CLIPY_MODEL_API_KEY: "ms-env" });
     expect(config.modelPreset).toBe("mistral");
     expect(config.model).toEqual({ baseUrl: "https://api.mistral.ai/v1", apiKey: "ms-env", model: "mistral-small-latest" });
+    // explainConfig knows Mistral has a default URL and model.
+    expect(explainConfig({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json"), CLIPY_MODEL_PROVIDER: "mistral" }).model).toEqual({
+      preset: "env:CLIPY_MODEL_PROVIDER", baseUrl: "default", model: "default", apiKey: null,
+    });
   });
 
   it("sends OpenRouter's attribution headers", () => {
