@@ -149,3 +149,34 @@ describe("ffprobePath", () => {
     expect(ffprobePath("linux", { PATH: tempDir() })).toBeNull();
   });
 });
+
+describe("findExecutable with another platform's rules", () => {
+  // On Windows, join() gives a path with backslashes (C:\...\Temp\...\mine-ffmpeg).
+  // The ffmpegPath and ffprobePath tests above pass such a path as
+  // CLIPY_FFMPEG or CLIPY_FFPROBE while asking for Linux rules, so a path
+  // with only backslashes must stay a path under Linux and macOS rules too.
+  // A relative name with no forward slash, such as tools\ffmpeg, shows this
+  // on any machine: on Windows it is a file in a tools folder, elsewhere it
+  // is one file whose name contains a backslash.
+  it.each(["linux", "darwin"] as const)("uses a backslash path as it is under %s rules", (platform) => {
+    const dir = tempDir();
+    if (process.platform === "win32") mkdirSync(join(dir, "tools"));
+    stub(dir, "tools\\ffmpeg");
+    const before = process.cwd();
+    process.chdir(dir);
+    try {
+      expect(findExecutable("tools\\ffmpeg", platform, { PATH: "" })).toBe("tools\\ffmpeg");
+    } finally {
+      process.chdir(before);
+    }
+  });
+
+  // The same mistake, seen from a Linux or macOS machine: a name with a
+  // backslash used to be searched for on PATH unless the platform was win32.
+  // A decoy file whose name really contains a backslash shows the search.
+  it.skipIf(process.platform === "win32")("never searches PATH for a name with a backslash", () => {
+    const dir = tempDir();
+    stub(dir, "bin\\ffmpeg");
+    expect(findExecutable("bin\\ffmpeg", "linux", { PATH: dir })).toBeNull();
+  });
+});

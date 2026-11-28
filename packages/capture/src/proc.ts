@@ -34,9 +34,17 @@ export const realRunner: Runner = (cmd, args, env = process.env) =>
     );
   });
 
-/** Look a program up on PATH (and PATHEXT on Windows) without spawning it. */
+/**
+ * Look a program up on PATH (and PATHEXT on Windows) without spawning it.
+ *
+ * A name with a slash or a backslash is a path and is checked as it is,
+ * whatever `platform` says. `platform` picks the PATH rules, but the file
+ * lives on this machine, so a Windows path such as CLIPY_FFMPEG=C:\ffmpeg\bin\ffmpeg.exe
+ * stays a path when the caller asks for another platform's rules, as the
+ * tests do when they check Linux or macOS behaviour on a Windows machine.
+ */
 export function findExecutable(name: string, platform: Platform = currentPlatform(), env: NodeJS.ProcessEnv = process.env): string | null {
-  if (name.includes("/") || (platform === "win32" && name.includes("\\"))) return isExecutable(name, platform) ? name : null;
+  if (name.includes("/") || name.includes("\\")) return isExecutable(name, platform) ? name : null;
   const path = env.PATH ?? env.Path ?? "";
   const sep = platform === "win32" ? ";" : delimiter;
   const exts = platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean) : [""];
