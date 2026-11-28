@@ -122,6 +122,9 @@ agent that reads files, or attach it in ChatGPT, Claude or Gemini.
                  screenshots and timestamps
 ```
 
+[How Clipy Local picks moments](docs/moments.md) explains each rule and its
+thresholds, so you know what to do while you record.
+
 [AREC](https://arecformat.org/spec) is an open format, version 1.4, with a
 public-domain (CC0) spec and an MIT validator, so any tool can write it and
 any agent can read it.
