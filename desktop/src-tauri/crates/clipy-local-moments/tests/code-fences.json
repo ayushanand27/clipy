@@ -108,5 +108,25 @@
     "case": "Another language tag is kept, so the answer stays unparseable",
     "answer": "Here:\n```js\n{}\n```",
     "json": "js\n{}"
+  },
+  {
+    "case": "Prose before a fence whose JSON holds triple backticks",
+    "answer": "Here are the moments:\n```json\n{\"r\":\"```x```\"}\n```",
+    "json": "{\"r\":\"```x```\"}"
+  },
+  {
+    "case": "Prose on both sides of a fence whose JSON holds triple backticks",
+    "answer": "Sure:\n```json\n{\"r\":\"a ``` b\"}\n```\nHope that helps.",
+    "json": "{\"r\":\"a ``` b\"}"
+  },
+  {
+    "case": "Windows line endings around a fence whose JSON holds triple backticks",
+    "answer": "Here:\r\n```json\r\n{\"r\":\"```\"}\r\n```\r\n",
+    "json": "{\"r\":\"```\"}"
+  },
+  {
+    "case": "A fence closed mid-line, with nothing closing a line, ends at the next fence",
+    "answer": "Here: ```json {} ``` thanks",
+    "json": "{}"
   }
 ]

@@ -530,7 +530,8 @@ async fn one_attempt(
 /// - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
 ///   string in it holds backticks);
 /// - prose around a fence, as local models often answer ("Here are the
-///   moments:" and then a ```json block): the inside of the first fence.
+///   moments:" and then a ```json block): the inside of the first fence,
+///   which ends at the first ``` that ends a line, or else at the next ```.
 ///
 /// Both implementations are tested against tests/code-fences.json.
 fn strip_code_fence(text: &str) -> &str {
@@ -564,11 +565,25 @@ fn whole_fence(text: &str) -> Option<&str> {
     Some(inner.trim_end_matches(js::is_space))
 }
 
-/// `/```(?:json)?\s*([\s\S]*?)\s*```/i`: the first fence anywhere in the answer.
+/// The first fence anywhere in the answer:
+/// `/```(?:json)?\s*([\s\S]*?)\s*```[^\S\n]*(?:\n|$)/i`, closed by the first
+/// ``` that ends a line, or else `/```(?:json)?\s*([\s\S]*?)\s*```/i`, closed by
+/// the next ```. JSON keeps newlines out of its strings, so backticks inside a
+/// string never end a line and never close the fence early.
 fn first_fence(text: &str) -> Option<&str> {
     let open = text.find("```")?;
     let rest = after_opening_fence(&text[open + 3..]);
-    let close = rest.find("```")?;
+    let ends_line = |at: usize| {
+        let mut after = rest[at + 3..]
+            .chars()
+            .skip_while(|&c| c != '\n' && js::is_space(c));
+        matches!(after.next(), None | Some('\n'))
+    };
+    let close = rest
+        .match_indices("```")
+        .map(|(at, _)| at)
+        .find(|&at| ends_line(at))
+        .or_else(|| rest.find("```"))?;
     Some(rest[..close].trim_end_matches(js::is_space))
 }
 

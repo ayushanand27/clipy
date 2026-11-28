@@ -103,8 +103,14 @@ export interface ChatOptions {
 
 /** A ```json fence around the whole answer. */
 const WHOLE_FENCE = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i;
-/** The first ```json fence anywhere in the answer. */
-const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
+/**
+ * The first ```json fence anywhere in the answer, closed by the first ``` that
+ * ends a line. JSON keeps newlines out of its strings, so backticks inside a
+ * string never end a line and never close the fence early.
+ */
+const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*```[^\S\n]*(?:\n|$)/i;
+/** The first ```json fence, closed by the next ``` wherever it is (`Here: ```json {} ``` thanks`). */
+const FIRST_FENCE_INLINE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
 
 /**
  * The JSON inside a ```json fence, or the text itself:
@@ -112,7 +118,8 @@ const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
  * - the answer starts with `{` or `[`: plain JSON, unchanged (even when a
  *   string in it holds backticks);
  * - prose around a fence, as local models often answer ("Here are the
- *   moments:" and then a ```json block): the inside of the first fence.
+ *   moments:" and then a ```json block): the inside of the first fence,
+ *   which ends at the first ``` that ends a line, or else at the next ```.
  *
  * strip_code_fence in the Rust crate (clipy-local-moments) does the same; both
  * are tested against one list of cases in its tests/code-fences.json.
@@ -121,7 +128,7 @@ export function stripCodeFence(text: string): string {
   const whole = WHOLE_FENCE.exec(text);
   if (whole) return whole[1];
   if (/^\s*[{[]/.test(text)) return text;
-  const first = FIRST_FENCE.exec(text);
+  const first = FIRST_FENCE.exec(text) ?? FIRST_FENCE_INLINE.exec(text);
   return first ? first[1] : text;
 }
 
