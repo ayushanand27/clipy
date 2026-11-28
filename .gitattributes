@@ -1,0 +1,3 @@
+# Check out text files with LF endings on every system, Windows included,
+# so tests that read source and fixture files see the same bytes everywhere.
+* text=auto eol=lf
