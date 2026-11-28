@@ -19,6 +19,8 @@
 	 |
 	<a href="CONTRIBUTING.md">Contribute</a>
 	 |
+	<a href="#get-clipy">iPhone, Android and web apps</a>
+	 |
 	<a href="https://clipy.online">Website</a>
 </p>
 
@@ -185,7 +187,10 @@ The full product docs live at [clipy.online/docs](https://clipy.online/docs).
 ## Record with the Clipy app
 
 1. Download Clipy from [clipy.online/download](https://clipy.online/download)
-   or add the [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl).
+   (desktop, iPhone, iPad and Android), add the
+   [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl),
+   or use Clipy in the browser at [clipy.online](https://clipy.online), with
+   nothing to install.
 2. Pick a tab, window or screen, and turn the camera and mic on or off.
 3. Record and talk. Draw on the page, or hold Control in the desktop app to
    highlight what you mean.

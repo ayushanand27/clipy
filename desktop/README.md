@@ -14,7 +14,9 @@ Clipy Local is not the Clipy app. The full Clipy app, with share links anyone
 can watch, AI with no keys to manage, search across all your recordings and
 team workspaces, is a separate download at
 [clipy.online/download](https://clipy.online/download). The two can be
-installed side by side.
+installed side by side. Clipy is also available for iPhone, iPad and
+Android, and in the browser with nothing to install (see
+[Get Clipy](../README.md#get-clipy)).
 
 ## Build it
 
