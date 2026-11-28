@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
-import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
+import { groupWordsIntoSegments, toTimeline, wordJoinerFor, type TimedWord } from "../chunking.js";
 import { uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ELEVENLABS_BASE_URL = "https://api.elevenlabs.io";
@@ -40,13 +40,26 @@ export async function transcribeElevenLabs(
   );
   const parsed = Answer.safeParse(raw);
   if (!parsed.success) throw new ProviderError(provider, 200, "unexpected answer shape");
-  // Words come with "spacing" entries between them; keep only words, times in seconds.
-  const words = (parsed.data.words ?? [])
-    .filter((w) => (w.type ?? "word") === "word" && typeof w.start === "number" && typeof w.end === "number")
-    .map((w) => ({ start: w.start as number, end: w.end as number, text: w.text }));
+  // Words come with "spacing" entries between them. When there are any, they
+  // say exactly where a space goes, so "use React" in a Japanese answer keeps
+  // its space. With none, the language decides. Times in seconds.
+  const entries = parsed.data.words ?? [];
+  const spaced = entries.some((w) => w.type === "spacing");
+  const words: TimedWord[] = [];
+  let space = false;
+  for (const w of entries) {
+    const type = w.type ?? "word";
+    if (type === "spacing") {
+      space ||= /\s/.test(w.text);
+      continue;
+    }
+    if (type !== "word" || typeof w.start !== "number" || typeof w.end !== "number") continue;
+    words.push({ start: w.start, end: w.end, text: w.text, ...(spaced ? { joinBefore: space ? " " : "" } : {}) });
+    space = false;
+  }
   input.onProgress?.(1);
   return {
-    segments: toTimeline(groupWordsIntoSegments(words), input.info.durationSec),
+    segments: toTimeline(groupWordsIntoSegments(words, wordJoinerFor(parsed.data.language_code)), input.info.durationSec),
     language: parsed.data.language_code ?? undefined,
     engine: `elevenlabs:${model}`,
     gaps: [],

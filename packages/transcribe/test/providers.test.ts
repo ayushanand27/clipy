@@ -1132,3 +1132,72 @@ describe("revai", () => {
     expect(server.requests).toHaveLength(1);
   });
 });
+
+describe("languages written without spaces", () => {
+  // "今日はいい天気です。" as word-level providers split it.
+  const JA = [
+    { text: "今日", start: 0.1, end: 0.5 },
+    { text: "は", start: 0.5, end: 0.7 },
+    { text: "いい", start: 0.7, end: 1.1 },
+    { text: "天気", start: 1.1, end: 1.6 },
+    { text: "です。", start: 1.6, end: 3.4 },
+  ];
+  const SENTENCE = "今日はいい天気です。";
+
+  it("elevenlabs: joins Japanese words without spaces (no spacing entries come back)", async () => {
+    server = await fakeServer((_req, res) => json(res, { language_code: "jpn", text: SENTENCE, words: JA.map((w) => ({ ...w, type: "word" })) }));
+    const r = await transcribeElevenLabs(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 3400, text: SENTENCE }]);
+    expect(r.language).toBe("jpn");
+  });
+
+  it("elevenlabs: follows the spacing entries when they come back, so English inside Japanese keeps its space", async () => {
+    const entries = [
+      { text: "今日", start: 0.1, end: 0.5, type: "word" },
+      { text: "は", start: 0.5, end: 0.7, type: "word" },
+      { text: "use", start: 0.8, end: 1.0, type: "word" },
+      { text: " ", start: 1.0, end: 1.05, type: "spacing" },
+      { text: "React", start: 1.05, end: 1.5, type: "word" },
+      { text: "を", start: 1.5, end: 1.7, type: "word" },
+      { text: "使う。", start: 1.7, end: 3.4, type: "word" },
+    ];
+    server = await fakeServer((_req, res) => json(res, { language_code: "jpn", words: entries }));
+    const r = await transcribeElevenLabs(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 3400, text: "今日はuse Reactを使う。" }]);
+  });
+
+  it("assemblyai: joins Japanese words without spaces", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/upload") return json(res, { upload_url: "u" });
+      json(res, { id: "j", status: "completed", language_code: "ja", words: JA.map((w) => ({ text: w.text, start: w.start * 1000, end: w.end * 1000 })) });
+    });
+    const r = await transcribeAssemblyAI(await audioInput(4), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 3400, text: SENTENCE }]);
+  });
+
+  it("deepgram: joins Japanese words without spaces when there are no utterances", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        results: { channels: [{ detected_language: "ja", alternatives: [{ words: JA.map((w) => ({ word: w.text.replace("。", ""), punctuated_word: w.text, start: w.start, end: w.end })) }] }] },
+      }),
+    );
+    const r = await transcribeDeepgram(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 3400, text: SENTENCE }]);
+  });
+
+  it("deepgram: keeps its own utterance text as it is", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, { results: { channels: [{ detected_language: "ja" }], utterances: [{ start: 0.1, end: 3.4, transcript: SENTENCE }] } }),
+    );
+    const r = await transcribeDeepgram(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 3400, text: SENTENCE }]);
+  });
+
+  it("still joins English words with spaces when the language is unknown", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, { words: [{ text: "Good", start: 0, end: 0.4, type: "word" }, { text: "morning.", start: 0.4, end: 1, type: "word" }] }),
+    );
+    const r = await transcribeElevenLabs(await audioInput(2), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 1000, text: "Good morning." }]);
+  });
+});

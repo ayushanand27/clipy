@@ -288,9 +288,29 @@ export interface TimedWord {
   end: number;
   text: string;
   speaker?: string;
+  /** What goes between this word and the one before it, when the provider says; else the joiner. */
+  joinBefore?: string;
 }
 
 const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]?$/;
+
+/**
+ * Languages written without spaces between words, as ISO 639-1, 639-2 and
+ * 639-3 codes (ElevenLabs answers "jpn", AssemblyAI "ja", Deepgram "ja" or
+ * "zh-CN"): Japanese, Chinese (Mandarin, Cantonese), Thai, Lao, Burmese and
+ * Khmer.
+ */
+const NO_SPACE_LANGUAGES = new Set(["ja", "jpn", "zh", "zho", "chi", "cmn", "yue", "th", "tha", "lo", "lao", "my", "mya", "bur", "km", "khm"]);
+
+/**
+ * The `joiner` for groupWordsIntoSegments given the language a provider
+ * reported: nothing for languages written without spaces, a space otherwise
+ * and when the language is unknown.
+ */
+export function wordJoinerFor(language: string | null | undefined): string {
+  const base = (language ?? "").trim().toLowerCase().split(/[-_]/)[0];
+  return NO_SPACE_LANGUAGES.has(base) ? "" : " ";
+}
 
 /**
  * Group words into readable segments: break at a speaker change, at a sentence
@@ -303,12 +323,12 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): Relati
   let curSpeaker: string | undefined;
   const flush = () => {
     if (cur.length === 0) return;
-    const text = cur
-      .map((w) => w.text.trim())
-      .filter(Boolean)
-      .join(joiner)
-      .replace(/\s+([,.!?;:])/g, "$1")
-      .trim();
+    let joined = "";
+    for (const w of cur) {
+      const word = w.text.trim();
+      if (word) joined += joined ? (w.joinBefore ?? joiner) + word : word;
+    }
+    const text = joined.replace(/\s+([,.!?;:])/g, "$1").trim();
     if (text) {
       segs.push({
         start: cur[0].start,
