@@ -48,7 +48,8 @@ Markdown. Version 1.4 is stable; the spec is public domain (CC0) and the
 validator is MIT. Read it at [arecformat.org](https://arecformat.org).
 
 For a video file, the first `--local` import needs an on-device speech model.
-Claude asks before downloading it. It is a one-time setup:
+Claude checks with `clipy local status` first and asks before downloading only
+what is missing. It is a one-time setup:
 
 ```bash
 clipy models download english-fast   # about 104 MB
@@ -75,7 +76,9 @@ clipy speech install                 # about 35 MB
   copy when it is more than a week old. A Loom import needs yt-dlp only with
   `--sync`, when Clipy asks for frames. The first `--local` import asks before
   it downloads the speech model (GitHub or Hugging Face, from the sherpa-onnx
-  project) and the engine that runs it.
+  project) and the engine that runs it. For a YouTube video with no captions,
+  Claude can offer to download the video with that yt-dlp and transcribe it
+  with `--local`; it asks before downloading anything.
 
 ## Codex, Cursor and other agents
 
