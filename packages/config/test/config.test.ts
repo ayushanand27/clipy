@@ -490,6 +490,11 @@ describe("a malformed file", () => {
     expect(error.message).not.toContain("deepgram");
   });
 
+  it("counts lines and columns the same in a file with Windows line endings", () => {
+    writeConfig('{\r\n  "transcription": {\r\n    "kind": local\r\n  }\r\n}');
+    expect(errorOf(() => loadConfig(env)).message).toBe(`The config file ${file} is not valid JSON at line 3, column 13.`);
+  });
+
   it("names a line and column for every kind of syntax error", () => {
     const cases: Array<[string, string]> = [
       ['{ "model": { "apiKey": "sk-secret-123" ', "line 1, column 40"], // ends early
