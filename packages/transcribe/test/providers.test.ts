@@ -1171,6 +1171,20 @@ describe("retry on rate limits", () => {
     }
   });
 
+  it("never moves upload progress back when the retry resends the body", async () => {
+    server = await fakeServer((_req, res) => (server!.requests.length === 1 ? limited(429, "0")(res) : json(res, { ok: true })));
+    const body = new Uint8Array(300 * 1024);
+    const seen: number[] = [];
+    await requestJson("deepgram", `${server.url}/x`, { method: "POST", body }, undefined, undefined, {
+      onUploadProgress: (sent) => seen.push(sent),
+    });
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[1].body.length).toBe(body.byteLength);
+    expect(seen.length).toBeGreaterThan(0);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThan(seen[i - 1]);
+    expect(seen.at(-1)).toBe(body.byteLength);
+  });
+
   it("retries a 503 the same way, through a provider", async () => {
     server = await fakeServer((_req, res) =>
       server!.requests.length === 1 ? limited(503, "0")(res) : json(res, { results: { utterances: [{ start: 0, end: 1, transcript: "Hi." }] } }),

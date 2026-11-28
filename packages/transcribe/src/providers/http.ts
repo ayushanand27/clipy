@@ -119,6 +119,20 @@ async function discard(res: Response): Promise<void> {
  * status. The abort signal cancels the wait.
  */
 async function send(provider: string, url: string, init: RequestInit, signal: AbortSignal | undefined, options: RequestOptions): Promise<Sent> {
+  // The retry streams the body again from byte 0. Report only bytes past the
+  // furthest point so far, so upload progress never goes back down.
+  const report = options.onUploadProgress;
+  if (report) {
+    let furthest = 0;
+    options = {
+      ...options,
+      onUploadProgress: (sentBytes, totalBytes) => {
+        if (sentBytes <= furthest) return;
+        furthest = sentBytes;
+        report(sentBytes, totalBytes);
+      },
+    };
+  }
   let sent = await sendOnce(provider, url, init, signal, options);
   if (RETRY_STATUSES.has(sent.res.status)) {
     sent.done();
