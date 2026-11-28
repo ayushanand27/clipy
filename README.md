@@ -241,8 +241,13 @@ no audio track and no spoken transcript. `clipy context import demo.mov --local`
 does the same for a video file, and `clipy local status` shows your settings
 and what is missing.
 
-Tested on Ubuntu 24.04 with Node 22 and ffmpeg 6.1, in a container with no
-microphone.
+Tested on Ubuntu 24.04 with Node 22 and ffmpeg 6.1 (in a container with no
+microphone), and on Windows 11 with Node 24 and FFmpeg 7.
+
+`clipy models download` asks whether to download the speech engine as well.
+Answer `Y`, or answer `n` and run `clipy speech install`. Run the commands one
+at a time: a pasted line counts as the answer, and during `clipy record` it
+counts as Enter and stops the take.
 
 If a step fails:
 
@@ -255,6 +260,9 @@ If a step fails:
   record. Start one, or import a file you recorded elsewhere.
 - The AREC says "The recording has no audio track": the take was recorded
   without `--mic`.
+- Windows, `Option thread_queue_size ... cannot be applied to input url
+  desktop`: FFmpeg 9 rejects an option the CLI passes. Use FFmpeg 7 and point
+  Clipy at it, for example `set CLIPY_FFMPEG=C:\ffmpeg\bin\ffmpeg.exe`.
 
 To let a model pick spoken moments too ("this button", "it breaks here"), point
 Clipy at a model you run yourself:
