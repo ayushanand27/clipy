@@ -70,6 +70,68 @@ describe("parseSilencedetectOutput", () => {
     expect(small.startSec).toBeCloseTo(1.75e-5, 10);
     expect(small.endSec).toBeCloseTo(8e-5, 10);
   });
+
+  it("reads Windows line endings (CRLF), as ffmpeg on Windows writes them", () => {
+    const lines = [
+      "[silencedetect @ 0x1] silence_start: 1.5",
+      "[silencedetect @ 0x1] silence_end: 2.75 | silence_duration: 1.25",
+      "[silencedetect @ 0x1] silence_start: 4",
+      "[silencedetect @ 0x1] silence_end: 5.5 | silence_duration: 1.5",
+      "[silencedetect @ 0x1] silence_start: 9",
+    ];
+    const lf = parseSilencedetectOutput(lines.join("\n"), 10);
+    const crlf = parseSilencedetectOutput(lines.join("\r\n") + "\r\n", 10);
+    expect(crlf).toEqual([
+      { startSec: 1.5, endSec: 2.75 },
+      { startSec: 4, endSec: 5.5 },
+      { startSec: 9, endSec: 10 },
+    ]);
+    expect(crlf).toEqual(lf);
+  });
+
+  it("clamps a negative silence_start to 0", () => {
+    expect(parseSilencedetectOutput("silence_start: -0.25\r\nsilence_end: 1.5 | silence_duration: 1.75")).toEqual([{ startSec: 0, endSec: 1.5 }]);
+    // A silence left open from a negative start is closed at the end, from 0.
+    expect(parseSilencedetectOutput("silence_start: -0.25", 3)).toEqual([{ startSec: 0, endSec: 3 }]);
+  });
+
+  it("takes the start of an end line with no start as end minus duration", () => {
+    expect(parseSilencedetectOutput("silence_end: 4.5 | silence_duration: 1.25")).toEqual([{ startSec: 3.25, endSec: 4.5 }]);
+    // Clamped at 0 when the duration reaches back past the start of the file.
+    expect(parseSilencedetectOutput("silence_end: 0.5 | silence_duration: 0.75")).toEqual([{ startSec: 0, endSec: 0.5 }]);
+    // An end line only uses the start that comes right before it.
+    expect(
+      parseSilencedetectOutput(
+        ["silence_start: 1", "silence_end: 2 | silence_duration: 1", "silence_end: 6 | silence_duration: 0.5"].join("\r\n"),
+      ),
+    ).toEqual([
+      { startSec: 1, endSec: 2 },
+      { startSec: 5.5, endSec: 6 },
+    ]);
+  });
+
+  it("drops a zero-length span", () => {
+    expect(parseSilencedetectOutput("silence_start: 2\r\nsilence_end: 2 | silence_duration: 0")).toEqual([]);
+    expect(parseSilencedetectOutput("silence_end: 3 | silence_duration: 0")).toEqual([]);
+    // A silence left open exactly at the end of the file is not closed.
+    expect(parseSilencedetectOutput("silence_start: 10", 10)).toEqual([]);
+    // The spans around a zero-length one are kept.
+    expect(
+      parseSilencedetectOutput(
+        [
+          "silence_start: 1",
+          "silence_end: 2 | silence_duration: 1",
+          "silence_start: 3",
+          "silence_end: 3 | silence_duration: 0",
+          "silence_start: 4",
+          "silence_end: 5 | silence_duration: 1",
+        ].join("\r\n"),
+      ),
+    ).toEqual([
+      { startSec: 1, endSec: 2 },
+      { startSec: 4, endSec: 5 },
+    ]);
+  });
 });
 
 describe("planChunks", () => {
