@@ -96,19 +96,39 @@ Desktop development with C++ workload, LLVM 18.1.8 and the pinned shared
 FFmpeg 7 build with `FFMPEG_DIR` pointing at it. The exact PowerShell setup and
 troubleshooting notes are in [desktop/README.md](desktop/README.md).
 
+On macOS and Linux (CI runs these on macOS; on Windows it runs only the
+type check and a compile check):
+
 ```bash
 cd desktop
 pnpm install --frozen-lockfile
+pnpm exec tsc --noEmit
+node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+(cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+(cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
+```
+
+The three crates are their own workspaces. `clipy-local-stt` runs with
+`--no-default-features`, as CI does, because its default features build the
+on-device engine (sherpa-onnx).
+
+The app itself (on Windows, set up FFmpeg as the README says first):
+
+```bash
 pnpm tauri:icon
 pnpm setup:native-deps            # macOS: downloads the FFmpeg framework
-pnpm exec tsc --noEmit
-bash scripts/test-rust.sh --locked --lib  # macOS
-node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+bash scripts/test-rust.sh --locked --lib  # CI runs this on macOS only
 pnpm tauri:dev                    # run the desktop app
 pnpm tauri:build                  # build the app bundle or installer
 ```
 
-The crates in `desktop/src-tauri/crates/` have their own `cargo test`.
+On macOS, `scripts/test-rust.sh` downloads the FFmpeg framework if it is
+missing and points the loader at it. On other systems it runs `cargo test`
+as is, so you need FFmpeg 7 shared libraries installed; CI runs it on macOS
+only. On Windows, CI only compiles the app
+(`cargo check --locked`); the steps are in
+[desktop/README.md](desktop/README.md#windows).
 
 ## Plugins
 

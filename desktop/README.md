@@ -105,21 +105,64 @@ video plays and the spoken audio is present.
 
 ## Test it
 
+Not every step runs on every OS. From `desktop/`, after
+`pnpm install --frozen-lockfile`. In the table, "CI runs it" means the CI
+workflow runs that step on that OS. "Works locally" means CI does not run it
+there, but it has been run by hand on that OS and passes. "Not run in CI"
+means neither: CI skips it and it has not been checked by hand. CI runs
+nothing from `desktop/` on Linux.
+
+| Step | macOS | Linux | Windows |
+|---|---|---|---|
+| `pnpm exec tsc --noEmit` | CI runs it | Works locally | CI runs it (in `pnpm run build`) |
+| `node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs` | CI runs it | Works locally (the Apple Speech test is skipped) | Not run in CI |
+| The three crates (below) | CI runs it | Works locally | Not run in CI |
+| `bash scripts/test-rust.sh --locked --lib` (the app's Rust tests) | CI runs it | Not run in CI (needs FFmpeg 7 shared libraries) | Not run in CI: CI only compiles the app (below) |
+
+The crates in `src-tauri/crates/` are their own workspaces and need nothing
+beyond Rust. Run them as CI does:
+
 ```bash
-pnpm exec tsc --noEmit
-node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
-bash scripts/test-rust.sh --locked --lib   # macOS: finds the FFmpeg framework for you
+(cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+(cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+(cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 ```
 
-The Bash Rust helper is macOS-only. The Windows Rust-test environment and
-platform test matrix are tracked separately; `pnpm tauri:dev` and
-`pnpm tauri:build` in the build steps compile the Windows Rust application for
-this guide.
+`clipy-local-stt` runs with `--no-default-features` because its default
+features build the on-device engine (sherpa-onnx), whose build script
+downloads an archive.
 
-`src-tauri/crates/clipy-local-moments` (moment selection),
-`src-tauri/crates/clipy-local-stt` (transcription) and
-`src-tauri/crates/clipy-local-edition` are separate crates with their own
-`cargo test`.
+### macOS only
+
+```bash
+pnpm setup:native-deps                      # once: downloads the FFmpeg framework
+bash scripts/test-rust.sh --locked --lib    # finds the FFmpeg framework for you
+```
+
+`scripts/test-rust.sh` runs `cargo test` for the app itself. On macOS it
+runs `pnpm setup:native-deps` if the FFmpeg framework is missing and points
+`DYLD_FALLBACK_LIBRARY_PATH` at it. That framework exists only for macOS, so
+on other systems the script runs `cargo test` as is and needs FFmpeg 7 shared
+libraries installed; CI runs it on macOS only. Two encoder tests check their
+output with ffprobe (`brew install ffmpeg`).
+
+### Windows
+
+CI compiles the app on Windows but runs no Rust tests there. To do the same
+check: set `FFMPEG_DIR` to a shared FFmpeg 7 build (see FFmpeg above), then
+from `desktop/`:
+
+```bash
+pnpm tauri:icon
+pnpm run build
+node scripts/stage-ffmpeg-dlls.mjs
+node scripts/stage-segmentation-assets.mjs
+node scripts/stage-sherpa-onnx.mjs    # prints SHERPA_ONNX_ARCHIVE_DIR=...; set it in your environment
+cd src-tauri && cargo check --locked
+```
+
+`pnpm exec tsc --noEmit` works on Windows too. The node tests and the three
+crates are not run on Windows in CI.
 
 ## Drive it from an agent
 
