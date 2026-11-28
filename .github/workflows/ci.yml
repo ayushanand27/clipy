@@ -131,6 +131,14 @@ jobs:
       - name: Install ffprobe
         run: brew install ffmpeg
 
+      # The AREC reference validator, pinned by commit and checksum, so the
+      # Rust tests can run its strict producer check without the network.
+      # The assignment on its own line makes a failed download fail the step.
+      - name: AREC validator
+        run: |
+          validator="$(node scripts/arec-validator.mjs)"
+          echo "AREC_VALIDATOR=$validator" >> "$GITHUB_ENV"
+
       - name: Rust tests
         run: bash scripts/test-rust.sh --locked --lib
 
@@ -143,7 +151,7 @@ jobs:
           (cd src-tauri/crates/clipy-local-stt && cargo test --locked --no-default-features)
 
       - name: Packaging tests
-        run: node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs
+        run: node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs scripts/arec-validator.test.mjs
 
   desktop-windows:
     name: Clipy Local (Windows compile)
