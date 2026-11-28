@@ -180,7 +180,11 @@
         "starting": "Downloading {total}…",
         "progressLabel": "Model download",
         "notDownloaded": "Not downloaded yet ({size}).",
-        "button": "Download"
+        "button": "Download",
+        "cancel": "Cancel",
+        "cancelling": "Cancelling…",
+        "cancelLabel": "Cancel the download",
+        "cancellingLabel": "Cancelling the download"
       },
       "about": {
         "title": "About",
