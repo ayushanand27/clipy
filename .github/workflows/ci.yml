@@ -90,9 +90,18 @@ jobs:
       - name: Package tests
         run: pnpm -r --no-bail run test
 
+      # The rest of the root `pnpm test`, each run even if the packages fail.
       - name: Plugin pin tests
         if: success() || failure()
         run: node scripts/plugin-pins.test.mjs
+
+      - name: Plugin marketplace tests
+        if: success() || failure()
+        run: node --test scripts/plugin-marketplace.test.mjs
+
+      - name: Workflow pin tests
+        if: success() || failure()
+        run: node scripts/workflow-pins.test.mjs
 
   # The three standalone desktop crates on Linux. macOS runs them in
   # desktop-macos; the full app crate does not build on Linux yet
