@@ -145,7 +145,8 @@
                 "deepgram",
                 "assemblyai",
                 "elevenlabs",
-                "gemini"
+                "gemini",
+                "revai"
               ]
             },
             "apiKey": {
