@@ -3,9 +3,10 @@
  * child process (see localWorker.ts). Nothing leaves the machine.
  */
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { throwIfAborted } from "./audio.js";
 import {
@@ -89,11 +90,37 @@ export function recognizerConfig(model: LocalModelId, dir: string, threads: numb
   };
 }
 
-function workerPath(): { path: string; execArgv: string[] } {
+/** Flags that let Node run .ts, where it does not by default (22.6 to 22.17). */
+const TYPE_STRIP_FLAGS = new Set(["--experimental-strip-types", "--experimental-transform-types"]);
+
+/**
+ * The worker script and the flags to fork it with. fork() does not pass on the
+ * parent's own flags when given execArgv, so a type-stripping flag the parent
+ * runs with is passed on: without it the child could not load the .ts worker.
+ */
+export function workerPath(parentExecArgv: readonly string[] = process.execArgv): { path: string; execArgv: string[] } {
   const js = fileURLToPath(new URL("./localWorker.js", import.meta.url));
   if (existsSync(js)) return { path: js, execArgv: [] };
-  // Running from source (tests): Node 22.18+ strips the type annotations itself.
-  return { path: fileURLToPath(new URL("./localWorker.ts", import.meta.url)), execArgv: ["--no-warnings"] };
+  // Running from source (tests). Node 22.18+ strips the type annotations itself.
+  const ts = fileURLToPath(new URL("./localWorker.ts", import.meta.url));
+  if ((process.features as { typescript?: unknown }).typescript) {
+    return { path: ts, execArgv: [...parentExecArgv.filter((flag) => TYPE_STRIP_FLAGS.has(flag)), "--no-warnings"] };
+  }
+  // Older Node (20.x, early 22.x) cannot run .ts, so transpile it with the dev
+  // TypeScript into the package's node_modules cache, where it still resolves
+  // the package's own dependencies.
+  const out = fileURLToPath(new URL("../node_modules/.cache/clipy-transcribe/localWorker.mjs", import.meta.url));
+  const require = createRequire(import.meta.url);
+  const typescript = require("typescript") as typeof import("typescript");
+  const { outputText } = typescript.transpileModule(readFileSync(ts, "utf8"), {
+    compilerOptions: { module: typescript.ModuleKind.ESNext, target: typescript.ScriptTarget.ES2022 },
+  });
+  mkdirSync(dirname(out), { recursive: true });
+  // Write then rename, so a child started meanwhile never reads half a file.
+  const tmp = `${out}.${process.pid}.tmp`;
+  writeFileSync(tmp, outputText);
+  renameSync(tmp, out);
+  return { path: out, execArgv: [] };
 }
 
 interface PieceAnswer {

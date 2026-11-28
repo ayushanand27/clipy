@@ -1,7 +1,7 @@
 import { availableParallelism } from "node:os";
 import { describe, expect, it } from "vitest";
 import { resolveThreads, transcribe } from "../src/index.js";
-import { recognizerConfig } from "../src/local.js";
+import { recognizerConfig, workerPath } from "../src/local.js";
 import { audioInput, tempDir } from "./helpers.js";
 import { transcribeLocal } from "../src/local.js";
 
@@ -58,5 +58,14 @@ describe("threads validation before starting", () => {
     await expect(transcribeLocal(await audioInput(1), "english-fast", tempDir(), undefined, tooMany)).rejects.toThrow(
       /threads must be an integer from 1 to/,
     );
+  });
+});
+
+describe("workerPath", () => {
+  it.skipIf(!(process.features as { typescript?: unknown }).typescript)("passes the parent's type-stripping flag on to the .ts worker", () => {
+    const { path, execArgv } = workerPath(["--experimental-strip-types", "--inspect", "--max-old-space-size=512"]);
+    expect(path).toMatch(/localWorker\.ts$/);
+    expect(execArgv).toEqual(["--experimental-strip-types", "--no-warnings"]);
+    expect(workerPath([]).execArgv).toEqual(["--no-warnings"]);
   });
 });
