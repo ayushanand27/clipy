@@ -571,26 +571,56 @@ describe("boundInteractions on random streams", () => {
     return events;
   }
 
-  it("holds the limit, keeps order and keeps Control keys and annotations across many seeds", () => {
+  // 400 seeded streams against random limits; `where` names the seed for a failure message.
+  function seededCases() {
+    const cases: { events: Event[]; limit: number; bounded: Event[]; where: string }[] = [];
     for (let seed = 1; seed <= 400; seed++) {
       const rnd = mulberry32(seed);
       const events = randomStream(rnd);
       const limit = 1 + Math.floor(rnd() * 600);
-      const bounded = boundInteractions(events, limit);
-      const where = `seed ${seed}, ${events.length} events, limit ${limit}`;
+      cases.push({ events, limit, bounded: boundInteractions(events, limit), where: `seed ${seed}, ${events.length} events, limit ${limit}` });
+    }
+    return cases;
+  }
 
-      expect(bounded.length, where).toBeLessThanOrEqual(limit);
-      // Input under the limit comes back as the same array.
-      if (events.length <= limit) expect(bounded, where).toBe(events);
-      // Original order: each kept event is a later element of the input than the one before.
+  it("never returns more events than the limit", () => {
+    for (const { bounded, limit, where } of seededCases()) expect(bounded.length, where).toBeLessThanOrEqual(limit);
+  });
+
+  it("keeps the original order", () => {
+    for (const { events, bounded, where } of seededCases()) {
+      // Each kept event is a later element of the input than the one before.
       const at = bounded.map((e) => events.indexOf(e));
       expect(at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1])), where).toBe(true);
-      // Every Control key event and annotation survives when they alone fit.
+    }
+  });
+
+  it("keeps every Control key event and annotation when they alone fit", () => {
+    for (const { events, bounded, limit, where } of seededCases()) {
       const mustKeep = events.filter((e) => isControl(e) || e.kind === "annotation");
-      if (mustKeep.length <= limit) {
-        const kept = new Set(bounded);
-        expect(mustKeep.every((e) => kept.has(e)), where).toBe(true);
-      }
+      if (mustKeep.length > limit) continue;
+      const kept = new Set(bounded);
+      expect(mustKeep.every((e) => kept.has(e)), where).toBe(true);
+    }
+  });
+
+  it("returns input at or under the limit unchanged", () => {
+    for (const { events, bounded, limit, where } of seededCases()) {
+      if (events.length <= limit) expect(bounded, where).toBe(events);
+    }
+    // The random limits above are mostly below the stream length, so also try
+    // every seed with a limit that is never below it, including exactly equal.
+    for (let seed = 1; seed <= 400; seed++) {
+      const rnd = mulberry32(seed);
+      const events = randomStream(rnd);
+      const copy = [...events];
+      const limit = Math.max(1, seed % 4 === 0 ? events.length : events.length + 1 + Math.floor(rnd() * 600));
+      const where = `seed ${seed}, ${events.length} events, limit ${limit}`;
+      const bounded = boundInteractions(events, limit);
+      // The same array, holding the same events, and the input is not changed.
+      expect(bounded, where).toBe(events);
+      expect(events.length, where).toBe(copy.length);
+      expect(events.every((e, i) => e === copy[i]), where).toBe(true);
     }
   });
 });
