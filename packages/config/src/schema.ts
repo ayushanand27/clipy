@@ -63,6 +63,12 @@ export type StoredTranscription =
  * Unknown top-level keys are kept, so a newer version's settings survive a
  * save from an older one. Inside `model` and `transcription` unknown keys are
  * errors, which catches typos such as `apikey`.
+ *
+ * `packages/config/config.schema.json` describes this file as a JSON Schema.
+ * To have an editor (VS Code, JetBrains, ...) complete and check it, add a
+ * top-level `"$schema"` key with the URL of that file, for example
+ * `"$schema": "file:///path/to/clipy/packages/config/config.schema.json"`.
+ * It is an unknown top-level key, so loading ignores it and saving keeps it.
  */
 export interface StoredConfig {
   version?: 1;
@@ -84,26 +90,48 @@ export function isHttpUrl(value: string): boolean {
 const nonEmpty = z.string().trim().min(1, "must not be empty");
 const httpUrl = z.string().trim().refine(isHttpUrl, HTTP_URL_MESSAGE);
 
-const storedModelSchema = z.strictObject({
-  preset: z.enum(MODEL_PRESETS),
-  apiKey: nonEmpty.optional(),
-  model: nonEmpty.optional(),
-  baseUrl: httpUrl.optional(),
-});
+// The descriptions below end up in config.schema.json, where editors show them.
+const storedModelSchema = z
+  .strictObject({
+    preset: z.enum(MODEL_PRESETS).describe("Which provider. custom is any other OpenAI-compatible endpoint."),
+    apiKey: nonEmpty.optional().describe("Required for openrouter, openai, gemini and groq."),
+    model: nonEmpty.optional().describe("Defaults per preset; required for ollama, lmstudio and custom."),
+    baseUrl: httpUrl
+      .optional()
+      .describe("An http:// or https:// URL. Required for custom. For a preset, replaces its URL (for example Ollama on another host)."),
+  })
+  .describe("The provider that reads the transcript for spoken cues. null means rules only, and nothing leaves the machine.");
 
-const storedTranscriptionSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("none") }),
-  z.strictObject({ kind: z.literal("local"), model: z.enum(LOCAL_TRANSCRIPTION_MODELS).optional() }),
-  z.strictObject({ kind: z.enum(["openai", "groq"]), apiKey: nonEmpty, model: nonEmpty.optional() }),
-  z.strictObject({ kind: z.literal("openai-compatible"), baseUrl: httpUrl, apiKey: nonEmpty.optional(), model: nonEmpty }),
-  z.strictObject({ kind: z.enum(KEYED_TRANSCRIPTION_KINDS), apiKey: nonEmpty, model: nonEmpty.optional() }),
-]);
+const storedTranscriptionSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("none") }),
+    z.strictObject({ kind: z.literal("local"), model: z.enum(LOCAL_TRANSCRIPTION_MODELS).optional() }),
+    z.strictObject({ kind: z.enum(["openai", "groq"]), apiKey: nonEmpty, model: nonEmpty.optional() }),
+    z.strictObject({ kind: z.literal("openai-compatible"), baseUrl: httpUrl, apiKey: nonEmpty.optional(), model: nonEmpty }),
+    z.strictObject({ kind: z.enum(KEYED_TRANSCRIPTION_KINDS), apiKey: nonEmpty, model: nonEmpty.optional() }),
+  ])
+  .describe('How recordings are transcribed. Defaults to the local "English, fast" model. openai and groq are shorthands for their OpenAI-compatible endpoints.');
 
-export const storedConfigSchema = z.looseObject({
-  version: z.literal(1).optional(),
-  model: storedModelSchema.nullable().optional(),
-  transcription: storedTranscriptionSchema.optional(),
-});
+export const storedConfigSchema = z
+  .looseObject({
+    version: z.literal(1).optional(),
+    model: storedModelSchema.nullable().optional(),
+    transcription: storedTranscriptionSchema.optional(),
+  })
+  .meta({ title: "Clipy local edition settings (config.json)" });
+
+/**
+ * `storedConfigSchema` as a JSON Schema (draft-07, which most editors
+ * support), the input form: what a person may write in the file. It is
+ * checked in as `config.schema.json`; after changing the schema, run
+ * `pnpm --filter @clipy/local-config run schema` to write it again, and a
+ * test fails until you do. Checks that JSON Schema cannot express (trimming,
+ * URL parsing) stay in Zod only, so the file is a little looser than
+ * `loadConfig`.
+ */
+export function storedConfigJsonSchema(): Record<string, unknown> {
+  return z.toJSONSchema(storedConfigSchema, { target: "draft-07", io: "input" });
+}
 
 /**
  * One line per problem, naming the field. Zod issues here never carry the
