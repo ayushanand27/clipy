@@ -977,7 +977,9 @@ mod tests {
         StoredSettings::defaults(Platform::Windows)
     }
 
-    /// Fails to compile when a variant is added, so `ALL` is updated with it.
+    /// Each `ALL` list holds distinct variants, in the order of the indices
+    /// below. A new variant fails to compile here until it gets an index, but
+    /// this does not check that it was added to `ALL`: add it there too.
     #[test]
     fn the_all_lists_hold_every_variant() {
         fn platform_index(p: Platform) -> usize {
