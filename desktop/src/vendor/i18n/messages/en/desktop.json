@@ -142,6 +142,7 @@
       "loading": "Loading settings…",
       "save": "Save",
       "saving": "Saving…",
+      "saveSection": "Save {section}",
       "megabytes": "{mb} MB",
       "providers": {
         "none": "Rules only",
@@ -152,7 +153,8 @@
         "replace": "Replace",
         "optional": "{label} (optional)",
         "keep": "Keep the saved key",
-        "removeHint": "Leave empty and save to remove it."
+        "removeHint": "Leave empty and save to remove it.",
+        "replaceLabel": "Replace {label}"
       },
       "model": {
         "title": "Moment selection",
@@ -185,7 +187,8 @@
         "verifying": "Checking the download…",
         "downloading": "Downloading {received} of {total}",
         "notDownloaded": "Not downloaded yet ({size}).",
-        "button": "Download"
+        "button": "Download",
+        "progressLabel": "Model download"
       },
       "privacyNoticeMac": "With no model provider and Apple Speech, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
       "privacyNoticeWindows": "With no model provider and a downloaded transcription model, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
