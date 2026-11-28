@@ -2,8 +2,10 @@
 /**
  * Transcribes a video or audio file on this machine and prints the segments.
  *
- * Build the packages first, then run from the repository root:
+ * Install the dependencies and build the packages first, then run from the
+ * repository root:
  *
+ *   pnpm install --frozen-lockfile
  *   pnpm build
  *   node examples/transcribe-file.mjs some.mp4          # on-device model, nothing leaves the machine
  *   node examples/transcribe-file.mjs some.mp4 --none   # no transcript: prints the gap instead
@@ -35,7 +37,7 @@ if (!existsSync(file)) {
 }
 
 if (!existsSync(dist)) {
-  console.error("packages/transcribe/dist is missing. Run `pnpm build` at the repository root first.");
+  console.error("packages/transcribe/dist is missing. Run `pnpm install --frozen-lockfile && pnpm build` at the repository root first.");
   process.exit(1);
 }
 const { transcribe, downloadModel, modelStatus, LOCAL_MODELS } = await import(pathToFileURL(dist).href);
