@@ -209,6 +209,10 @@ jobs:
           pnpm exec tsc --noEmit
           pnpm run build
 
+      # The window's own Vitest suite (desktop/src), which no other job runs.
+      - name: Window tests
+        run: pnpm test
+
       # Two encoder tests check their output with ffprobe.
       - name: Install ffprobe
         run: brew install ffmpeg
@@ -296,6 +300,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm tauri:icon
       - run: pnpm run build
+      - name: Window tests
+        run: pnpm test
 
       # tauri-build resolves bundle resources in build.rs, so the FFmpeg DLLs
       # and the segmentation runtime must be staged before cargo runs.
