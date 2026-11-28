@@ -3,7 +3,7 @@ import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
 import { clampSegments, groupWordsIntoSegments, toTimeline, wordJoinerFor } from "../chunking.js";
-import type { AudioInput, EngineOutput } from "./common.js";
+import { languageCode, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ELEVENLABS_BASE_URL = "https://api.elevenlabs.io";
 export const ELEVENLABS_DEFAULT_MODEL = "scribe_v2";
@@ -46,7 +46,8 @@ export async function transcribeElevenLabs(
   return {
     // No "spacing" entries come back for languages written without spaces.
     segments: toTimeline(clampSegments(groupWordsIntoSegments(words, wordJoinerFor(parsed.data.language_code)), input.info.durationSec)),
-    language: parsed.data.language_code ?? undefined,
+    // ISO 639-3 ("eng") for most languages.
+    language: languageCode(parsed.data.language_code),
     engine: `elevenlabs:${model}`,
     gaps: [],
   };
