@@ -294,7 +294,12 @@ export interface TimedWord {
   text: string;
 }
 
-const SENTENCE_END = /[.!?。！？]["')\]]*$/;
+/**
+ * A word that ends a sentence: a full stop, ellipsis, ! or ? (ASCII or CJK),
+ * optionally followed by closing quotes or brackets, straight, curly or CJK.
+ * Kept in line with the desktop viewer's rule in `desktop/src/lib/transcriptLines.ts`.
+ */
+const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]*$/u;
 
 /**
  * Group words into readable segments: break at a sentence end once a segment
