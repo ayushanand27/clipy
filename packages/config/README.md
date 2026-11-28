@@ -53,6 +53,7 @@ Settings come from the JSON file at `configPath()`, and non-empty environment va
 | `CLIPY_TRANSCRIBE_API_KEY` | `transcription.apiKey` |
 | `CLIPY_TRANSCRIBE_MODEL` | `transcription.model` |
 | `CLIPY_TRANSCRIBE_BASE_URL` | `transcription.baseUrl` (OpenAI-compatible only) |
+| `CLIPY_TRANSCRIBE_LANGUAGE` | `transcription.language` (ISO 639-1, such as `en` or `ja`) |
 | `CLIPY_LOCAL_CONFIG` | the file's path |
 
 ## Config File Locations

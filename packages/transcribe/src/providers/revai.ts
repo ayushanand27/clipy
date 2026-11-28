@@ -76,7 +76,7 @@ function extractWords(monologues: z.infer<typeof Transcript>["monologues"]): Tim
 
 export async function transcribeRevAI(
   input: AudioInput,
-  config: { apiKey: string; model?: string; baseUrl?: string },
+  config: { apiKey: string; model?: string; baseUrl?: string; language?: string },
   limits: RevAILimits = {},
 ): Promise<EngineOutput> {
   const provider = "revai";
@@ -90,8 +90,10 @@ export async function transcribeRevAI(
   const audio = await readFile(input.wavPath);
   const form = new FormData();
   form.append("media", new Blob([new Uint8Array(audio)], { type: "audio/wav" }), "audio.wav");
-  if (model) {
-    form.append("options", JSON.stringify({ transcriber: model }));
+  // A given language (ISO 639-1) replaces Rev.ai's default of English.
+  const options = { ...(model ? { transcriber: model } : {}), ...(config.language ? { language: config.language } : {}) };
+  if (Object.keys(options).length > 0) {
+    form.append("options", JSON.stringify(options));
   }
 
   const created = Job.safeParse(
@@ -148,7 +150,7 @@ export async function transcribeRevAI(
   input.onProgress?.(1);
   return {
     segments: toTimeline(groupWordsIntoSegments(words)),
-    language: job.language || undefined,
+    language: job.language || config.language,
     engine: `revai${model ? `:${model}` : ""}`,
     gaps: [],
   };
