@@ -300,6 +300,23 @@ take an agent starts asks for your consent in the app.
 | `plugins/record` | The Claude Code plugin that records your Mac or Windows screen so you can show an agent what you mean. |
 | `plugins/clipy-record` | The Record with Clipy button above the prompt in Claude Code. |
 
+### Plan moments from a sample
+
+`examples/plan-moments.mjs` runs the moment planner on the synthetic sample in
+`packages/moments/test/fixtures/flare-sample.json`, with rules only, so nothing
+leaves your machine:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+node examples/plan-moments.mjs
+```
+
+It prints each moment's time, its source (`flare`, `click` and so on) and its
+caption. The script builds the planner input the way the package's tests and
+the desktop app do, so it is a starting point for calling `planMoments` from
+your own code.
+
 ## Where your data goes
 
 Moment selection works with no key at all. To add spoken cues, point it at any
