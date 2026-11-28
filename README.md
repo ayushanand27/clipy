@@ -238,6 +238,9 @@ Hosted providers work the same way (`openrouter`, `openai`, `gemini`, `groq`)
 with `CLIPY_MODEL_API_KEY`, or save the choice with
 `clipy local setup --model-provider ...`.
 
+[Fully offline setup](docs/offline.md) walks through Ollama or LM Studio with
+on-device transcription, and how to check that nothing leaves your machine.
+
 ### Deployment options
 
 | Method | Best for |
