@@ -2050,7 +2050,7 @@ fn write_arec(
         doc.push_str(&format!("- {line}\n"));
     }
     doc.push_str("- No general visual analysis or browser diagnostics.\n\n");
-    doc.push_str("## Important moments and screenshots\n\n");
+    doc.push_str("## Key moments and screenshots\n\n");
     if frames.is_empty() {
         doc.push_str("No screenshots available yet. Inspect recording.mp4 while frames are being prepared; a partial status may require retrying in Clipy.\n\n");
     } else {
@@ -2906,6 +2906,99 @@ mod tests {
         let doc = std::fs::read_to_string(dir.path().join("recording.arec")).unwrap();
         assert!(doc.contains("-->\n\n# Checkout fix check\n"));
         assert!(doc.contains("- Recording id: test\n- Description (stated by the recorder): Pay button after the fix\n- Duration: 1000 ms\n"));
+    }
+
+    /// AREC 1.4's strict producer check, run by the reference validator that
+    /// `scripts/arec-validator.mjs` pins by commit and checksum. The macOS CI
+    /// job sets AREC_VALIDATOR; without it this needs Node and the pinned
+    /// copy, so it says so and passes.
+    #[test]
+    fn the_written_arec_passes_the_strict_validator() {
+        let Some(validator) = std::env::var_os("AREC_VALIDATOR") else {
+            eprintln!("skipped: set AREC_VALIDATOR to the path `node scripts/arec-validator.mjs` prints");
+            return;
+        };
+        let strict = |path: &Path| {
+            let out = std::process::Command::new("node")
+                .arg(&validator)
+                .arg("--strict")
+                .arg(path)
+                .output()
+                .expect("run node");
+            let report = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (out.status.success(), report)
+        };
+        let warnings = |report: &str| -> Vec<String> {
+            report
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("warning:"))
+                .map(String::from)
+                .collect()
+        };
+        let frames = [
+            json!({"timestampMs":1200,"frameAtMs":1200,"frameTimeMs":1201.4,"frame":"frames/000000001200.jpg",
+                   "reason":"Clicked [Save]","source":"click","x":0.5,"y":0.25}),
+            json!({"timestampMs":3000,"frameAtMs":3400,"frame":"frames/000000003000.jpg",
+                   "reason":"Highlights the total","source":"flare","x":0.7,"y":0.4}),
+            json!({"timestampMs":5000,"frame":"frames/000000005000.jpg","reason":"Says \"this button\"","source":"spoken"}),
+        ];
+        let transcript = || Transcript {
+            through_ms: 9000,
+            segments: vec![
+                json!({"startMs":0,"endMs":4000,"text":"This Save button does nothing"}),
+                json!({"startMs":5000,"endMs":9000,"text":"see\nthis button"}),
+            ],
+            gaps: vec![],
+        };
+        let interactions = json!({"events":[{"kind":"down","t":1200,"x":0.5,"y":0.25},{"kind":"move","t":1300,"x":0.6,"y":0.3}]});
+        let silent = Transcript {
+            through_ms: 9000,
+            segments: vec![],
+            gaps: vec![format!("No speech was recognized{LEGACY_NO_SPEECH_GAP}")],
+        };
+        // A finished take with every kind of evidence, one still preparing
+        // with none, and one whose moment selection failed.
+        let takes: [(&str, Transcript, &Value, &[Value], &str); 3] = [
+            ("complete", transcript(), &interactions, &frames, "Complete"),
+            ("preparing", Transcript::default(), &Value::Null, &[], "Preparing"),
+            ("selection", silent, &interactions, &frames[1..2], SELECTION_UNAVAILABLE_STATUS),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        for (name, transcript, interactions, frames, completion) in takes {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            write_arec(&dir, &json!({"recording_id":name,"duration_ms":9000}), &transcript, interactions, frames, completion)
+                .unwrap();
+            let (ok, report) = strict(&dir.join("recording.arec"));
+            assert!(ok, "{name}: {report}");
+            // Intent and Summary come from classifying and summarising the
+            // take, which this edition does not do (AREC 1.4 section 3.3: "when
+            // the underlying artifact exists"). Any other warning is new.
+            assert_eq!(
+                warnings(&report),
+                [
+                    "warning: Profile recording usually contains a `Intent` section.",
+                    "warning: Profile recording usually contains a `Summary` section.",
+                ],
+                "{name}: {report}"
+            );
+        }
+        // The check is real: breaking a required field fails it.
+        let doc = std::fs::read_to_string(root.path().join("complete/recording.arec")).unwrap();
+        for (broken, error) in [
+            (doc.replacen("spec_version: 1.4\n", "", 1), "required field `spec_version`"),
+            (doc.replacen("## Metadata\n", "## Notes\n", 1), "required `Metadata` section"),
+        ] {
+            let path = root.path().join("broken.arec");
+            std::fs::write(&path, broken).unwrap();
+            let (ok, report) = strict(&path);
+            assert!(!ok && report.contains(error), "{report}");
+        }
     }
 
     #[test]
