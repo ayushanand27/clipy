@@ -262,7 +262,10 @@ If a step fails:
   without `--mic`.
 - Windows, `Option thread_queue_size ... cannot be applied to input url
   desktop`: FFmpeg 9 rejects an option the CLI passes. Use FFmpeg 7 and point
-  Clipy at it, for example `set CLIPY_FFMPEG=C:\ffmpeg\bin\ffmpeg.exe`.
+  Clipy at it, for example in PowerShell
+  `$env:CLIPY_FFMPEG = "C:\ffmpeg\bin\ffmpeg.exe"`, or in Command Prompt
+  (cmd) `set CLIPY_FFMPEG=C:\ffmpeg\bin\ffmpeg.exe`. Either lasts until you
+  close that window.
 
 To let a model pick spoken moments too ("this button", "it breaks here"), point
 Clipy at a model you run yourself:
