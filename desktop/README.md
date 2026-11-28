@@ -80,12 +80,21 @@ The recorder encodes through FFmpeg 7.
 These come up on Windows and are easy to miss.
 
 1. **Smart App Control.** If Windows 11 Smart App Control is on, it can block
-   `rustc` and the build scripts it compiles. Turn it off in Windows Security,
-   App & browser control, if the build fails with a blocked-program error.
+   `rustc` and the build scripts it compiles, and the build fails with a
+   blocked-program error (for example "An Application Control policy has
+   blocked this file"). Check that this is the cause first: in Windows
+   Security, App & browser control, see whether Smart App Control is on, and
+   look in Protection history for a block on a file under `target\`. Only
+   then consider turning it off there. Be aware that once Smart App Control
+   is off, Windows does not let you turn it back on without resetting or
+   reinstalling Windows.
 2. **Variables in Command Prompt.** The commands above are for PowerShell. In
    Command Prompt (`cmd`), set a variable for the current window with
-   `set LIBCLANG_PATH=C:\Program Files\LLVM\bin`. Using `set` in PowerShell,
-   or `$env:` in cmd, silently does nothing.
+   `set LIBCLANG_PATH=C:\Program Files\LLVM\bin`. The two forms do not mix:
+   `$env:` in cmd fails with an error that `'$env:LIBCLANG_PATH'` "is not
+   recognized as an internal or external command", and `set` in PowerShell
+   creates a PowerShell variable, not an environment variable, so cargo
+   never sees it and nothing warns you.
 3. **"Access is denied" when rebuilding.** A `clipy-desktop.exe` left running
    from an earlier `pnpm tauri:dev` locks the file. Close it, or run
    `taskkill /F /IM clipy-desktop.exe`, then build again.
