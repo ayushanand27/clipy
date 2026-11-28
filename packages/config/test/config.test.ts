@@ -2,7 +2,16 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ConfigError, configPath, explainConfig, loadConfig, presetProvider, saveConfig, type ModelPreset } from "../src/index.js";
+import {
+  ConfigError,
+  configPath,
+  explainConfig,
+  loadConfig,
+  presetProvider,
+  saveConfig,
+  type ModelPreset,
+  type StoredTranscription,
+} from "../src/index.js";
 
 let dir: string;
 let file: string;
@@ -258,6 +267,55 @@ describe("transcription presets", () => {
     }
   });
 
+  it("refuses a base URL when the saved kind is not OpenAI-compatible", () => {
+    const moved = { ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" };
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-secret-123", model: "nova-3" } }, env);
+    const error = errorOf(() => loadConfig(moved));
+    expect(error.message).toMatch(/CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not deepgram/);
+    expect(error.message).toContain("CLIPY_TRANSCRIBE=openai-compatible");
+    expect(error.message).toContain(file);
+    expect(error.message).not.toContain("dg-secret-123");
+    expect(error.message).not.toContain("nova-3");
+
+    const saved: StoredTranscription[] = [
+      { kind: "local", model: "multilingual" },
+      { kind: "none" },
+      { kind: "assemblyai", apiKey: "aai-secret-123" },
+      { kind: "elevenlabs", apiKey: "el-secret-123" },
+      { kind: "gemini", apiKey: "gm-secret-123" },
+    ];
+    for (const transcription of saved) {
+      saveConfig({ transcription }, env);
+      const message = errorOf(() => loadConfig(moved)).message;
+      expect(message).toContain(`not ${transcription.kind}`);
+      expect(message).not.toMatch(/secret-123/);
+    }
+  });
+
+  it("switches a saved keyed provider to a base URL only when CLIPY_TRANSCRIBE says so", () => {
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-secret-123", model: "nova-3" } }, env);
+    const moved = { ...env, CLIPY_TRANSCRIBE: "openai-compatible", CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" };
+    // The saved key and model belong to Deepgram and are not carried over.
+    expect(errorOf(() => loadConfig(moved)).message).toMatch(/needs a model name/);
+    expect(loadConfig({ ...moved, CLIPY_TRANSCRIBE_MODEL: "large-v3" }).transcription).toEqual({
+      kind: "openai-compatible",
+      baseUrl: "http://localhost:8000/v1",
+      apiKey: "",
+      model: "large-v3",
+    });
+  });
+
+  it("takes a base URL alone when no transcription is saved, without the default local model", () => {
+    const empty = { CLIPY_LOCAL_CONFIG: join(dir, "absent.json"), CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" };
+    expect(errorOf(() => loadConfig(empty)).message).toMatch(/needs a model name.*CLIPY_TRANSCRIBE_MODEL/);
+    expect(loadConfig({ ...empty, CLIPY_TRANSCRIBE_MODEL: "large-v3" }).transcription).toEqual({
+      kind: "openai-compatible",
+      baseUrl: "http://localhost:8000/v1",
+      apiKey: "",
+      model: "large-v3",
+    });
+  });
+
   it("picks the multilingual local model", () => {
     saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
     expect(loadConfig(env).transcription).toEqual({ kind: "local", model: "multilingual" });
@@ -432,6 +490,20 @@ describe("explainConfig", () => {
     const moved = { ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://localhost/v1" };
     expect(explainConfig(moved).transcription.model).toBeNull();
     expect(explainConfig({ ...moved, CLIPY_TRANSCRIBE_MODEL: "whisper" }).transcription.model).toBe("env:CLIPY_TRANSCRIBE_MODEL");
+  });
+
+  it("credits a base URL alone with picking the kind when nothing is saved", () => {
+    const empty = { CLIPY_LOCAL_CONFIG: join(dir, "absent.json"), CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" };
+    expect(explainConfig(empty).transcription).toEqual({
+      kind: "env:CLIPY_TRANSCRIBE_BASE_URL", baseUrl: "env:CLIPY_TRANSCRIBE_BASE_URL", model: null, apiKey: null,
+    });
+  });
+
+  it("names the config file when a saved kind refuses the base URL", () => {
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-secret-123" } }, env);
+    const message = errorOf(() => explainConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://localhost:8000/v1" })).message;
+    expect(message).toContain(`(config file: ${file})`);
+    expect(message).not.toContain("dg-secret-123");
   });
 });
 
