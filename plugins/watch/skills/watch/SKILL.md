@@ -45,6 +45,12 @@ unless the user asks to save the video to their Clipy library: `--sync` needs
 a Clipy account and saves the transcript, the AREC document and the selected
 frames (never the video itself) to their private Clipy library.
 
+The first YouTube import downloads yt-dlp, the program that reads YouTube,
+into `~/.clipy/bin` unless it is already on the `PATH` (a Loom import needs it
+only with `--sync`, to cut frames). The CLI then prints "yt-dlp is not
+installed. Downloading it". When it does, tell the user in one line what was
+downloaded and where, so it does not surprise them.
+
 Useful flags, only when they apply:
 
 - `--language <code>` picks a caption language, for example `--language es`.
