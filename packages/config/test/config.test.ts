@@ -475,6 +475,50 @@ describe("a malformed file", () => {
     expect(error.stack ?? "").not.toContain("sk-secret-123");
   });
 
+  it("names the position of an unquoted value, without quoting it", () => {
+    writeConfig('{\n  "model": { "preset": "openrouter", "apiKey": sk-or-123 }\n}');
+    const error = errorOf(() => loadConfig(env));
+    expect(error.message).toBe(`The config file ${file} is not valid JSON at line 2, column 48.`);
+    expect(error.message).not.toContain("sk-or-123");
+    expect(error.stack ?? "").not.toContain("sk-or-123");
+  });
+
+  it("names the position of a single-quoted string", () => {
+    writeConfig("{\n  \"transcription\": { \"kind\": 'deepgram' }\n}");
+    const error = errorOf(() => loadConfig(env));
+    expect(error.message).toBe(`The config file ${file} is not valid JSON at line 2, column 30.`);
+    expect(error.message).not.toContain("deepgram");
+  });
+
+  it("counts lines and columns the same in a file with Windows line endings", () => {
+    writeConfig('{\r\n  "transcription": {\r\n    "kind": local\r\n  }\r\n}');
+    expect(errorOf(() => loadConfig(env)).message).toBe(`The config file ${file} is not valid JSON at line 3, column 13.`);
+  });
+
+  it("names a line and column for every kind of syntax error", () => {
+    const cases: Array<[string, string]> = [
+      ['{ "model": { "apiKey": "sk-secret-123" ', "line 1, column 40"], // ends early
+      ['{ "model": ', "line 1, column 12"],
+      ['{ "a": [1, 2,] }', "line 1, column 14"], // trailing comma in an array
+      ['{ "a": tru }', "line 1, column 11"],
+      ['{ "a": "sk-secret-123\u0001" }', "line 1, column 22"], // control character in a string
+      ['{ "a": "sk-secret-123\\x" }', "line 1, column 23"], // bad escape
+      ['{ "a": "\\u12G4" }', "line 1, column 13"],
+      ['{ "a": -x }', "line 1, column 9"],
+      ['{ sk-secret-123: 1 }', "line 1, column 3"], // unquoted key
+      ['{ "a" 1 }', "line 1, column 7"],
+      ['{ "a": 1 } sk-secret-123', "line 1, column 12"],
+      ["\r\n\r\n  x", "line 3, column 3"],
+    ];
+    saveConfig({}, env); // creates the directory
+    for (const [text, where] of cases) {
+      writeFileSync(file, text);
+      const message = errorOf(() => loadConfig(env)).message;
+      expect(message, text).toBe(`The config file ${file} is not valid JSON at ${where}.`);
+      expect(message).not.toContain("sk-secret-123");
+    }
+  });
+
   it("names the bad field", () => {
     writeConfig({ model: { preset: "anthropic", apiKey: "sk-secret-123" } });
     const error = errorOf(() => loadConfig(env));
