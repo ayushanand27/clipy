@@ -12,6 +12,9 @@
  *   marker   file created when "crash-once" has crashed, so the restarted
  *            child (which counts from 1 again) does not crash too
  *   loads    file that gets one line per createAsync, to count children
+ *   dieOnLoads  load numbers (1 = the first child's, counted across children
+ *            through `loads`) on which createAsync exits the process, in any
+ *            mode, e.g. [1] for a first child that dies while loading
  */
 "use strict";
 const fs = require("node:fs");
@@ -25,6 +28,7 @@ class OfflineRecognizer {
   static async createAsync(config) {
     const b = behaviour(config);
     if (b.loads) fs.appendFileSync(b.loads, "load\n");
+    if (b.dieOnLoads && b.dieOnLoads.includes(fs.readFileSync(b.loads, "utf8").split("\n").filter(Boolean).length)) process.exit(1);
     if (b.mode === "throw-load") throw new Error("fake engine: bad weights\nsecond line");
     if (b.mode === "die-load") process.exit(1);
     return new OfflineRecognizer(b);

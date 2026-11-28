@@ -117,6 +117,34 @@ describe("transcribeLocal crash recovery (fake engine)", () => {
     15_000,
   );
 
+  it("retries in a fresh child when the first one dies while loading, and loses nothing", async () => {
+    const fake = fakeModel("ok", { dieOnLoads: [1] });
+    const input = await fivePieces();
+    const r = await transcribeLocal(input, "english-fast", fake.root, ENGINE);
+    expect(fake.children()).toBe(2);
+    expect(r.gaps).toEqual([]);
+    for (let k = 0; k < 5; k++) expect(r.segments.some((s) => s.startMs >= k * 120_000 && s.startMs < (k + 1) * 120_000)).toBe(true);
+    expectRisingToOne(input.progress);
+  });
+
+  it(
+    "keeps the pieces done before the engine starts dying while loading, and still ends progress at 1",
+    async () => {
+      // The first child crashes on its second decode; every child after it dies while loading.
+      const fake = fakeModel("crash-once", { crashOn: 2, dieOnLoads: [2, 3, 4, 5, 6] });
+      const input = await fivePieces();
+      const r = await transcribeLocal(input, "english-fast", fake.root, ENGINE);
+      // One child that got somewhere, then three that got nowhere.
+      expect(fake.children()).toBe(4);
+      expect(r.gaps).toHaveLength(4);
+      expect(r.gaps.every((g) => g.reason === PIECE_FAILED)).toBe(true);
+      expect(r.segments.length).toBeGreaterThan(0);
+      expect(r.segments.every((s) => s.startMs < 120_000)).toBe(true);
+      expectRisingToOne(input.progress);
+    },
+    15_000,
+  );
+
   it("fails on every part when a one-piece recording crashes on its only decode", async () => {
     // The only piece fails and is not retried in a new child.
     const fake = fakeModel("crash-once", { crashOn: 1 });
