@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseSilencedetectOutput, type SilenceSpan } from "./chunking.js";
@@ -100,9 +101,20 @@ function inputProblem(inputPath: string, stderr: string): string | null {
   const input = ffmpegInput(inputPath);
   const lines = stderr.split(/\r?\n/).filter((l) => /Error opening input/i.test(l) || l.startsWith(`${input}:`));
   for (const [re, problem] of INPUT_PROBLEMS) {
-    if (lines.some((l) => re.test(l))) return `${inputPath} ${problem}`;
+    if (!lines.some((l) => re.test(l))) continue;
+    // Windows refuses to open a folder with "Permission denied", not "Is a directory".
+    if (problem.endsWith("permission denied") && isFolder(inputPath)) return `${inputPath} is a folder`;
+    return `${inputPath} ${problem}`;
   }
   return null;
+}
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 const DURATION_RE = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
