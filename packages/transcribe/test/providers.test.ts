@@ -1151,6 +1151,21 @@ describe("languages written without spaces", () => {
     expect(r.language).toBe("jpn");
   });
 
+  it("elevenlabs: follows the spacing entries when they come back, so English inside Japanese keeps its space", async () => {
+    const entries = [
+      { text: "今日", start: 0.1, end: 0.5, type: "word" },
+      { text: "は", start: 0.5, end: 0.7, type: "word" },
+      { text: "use", start: 0.8, end: 1.0, type: "word" },
+      { text: " ", start: 1.0, end: 1.05, type: "spacing" },
+      { text: "React", start: 1.05, end: 1.5, type: "word" },
+      { text: "を", start: 1.5, end: 1.7, type: "word" },
+      { text: "使う。", start: 1.7, end: 3.4, type: "word" },
+    ];
+    server = await fakeServer((_req, res) => json(res, { language_code: "jpn", words: entries }));
+    const r = await transcribeElevenLabs(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 3400, text: "今日はuse Reactを使う。" }]);
+  });
+
   it("assemblyai: joins Japanese words without spaces", async () => {
     server = await fakeServer((req, res) => {
       if (req.url === "/v2/upload") return json(res, { upload_url: "u" });

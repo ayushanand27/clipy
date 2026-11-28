@@ -288,6 +288,8 @@ export interface TimedWord {
   end: number;
   text: string;
   speaker?: string;
+  /** What goes between this word and the one before it, when the provider says; else the joiner. */
+  joinBefore?: string;
 }
 
 const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]?$/;
@@ -321,12 +323,12 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): Relati
   let curSpeaker: string | undefined;
   const flush = () => {
     if (cur.length === 0) return;
-    const text = cur
-      .map((w) => w.text.trim())
-      .filter(Boolean)
-      .join(joiner)
-      .replace(/\s+([,.!?;:])/g, "$1")
-      .trim();
+    let joined = "";
+    for (const w of cur) {
+      const word = w.text.trim();
+      if (word) joined += joined ? (w.joinBefore ?? joiner) + word : word;
+    }
+    const text = joined.replace(/\s+([,.!?;:])/g, "$1").trim();
     if (text) {
       segs.push({
         start: cur[0].start,
