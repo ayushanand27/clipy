@@ -128,5 +128,20 @@
     "case": "A fence closed mid-line, with nothing closing a line, ends at the next fence",
     "answer": "Here: ```json {} ``` thanks",
     "json": "{}"
+  },
+  {
+    "case": "Prose, then a fence closed by four backticks",
+    "answer": "Here:\n```json\n{}\n````",
+    "json": "{}"
+  },
+  {
+    "case": "A fence around the whole answer closed by four backticks",
+    "answer": "```json\n{}\n````",
+    "json": "{}"
+  },
+  {
+    "case": "A fence closed mid-line by four backticks, with prose after it",
+    "answer": "Here: ```json {} ```` thanks",
+    "json": "{}"
   }
 ]

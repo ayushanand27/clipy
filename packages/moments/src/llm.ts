@@ -101,14 +101,15 @@ export interface ChatOptions {
   messages: ChatMessage[];
 }
 
-/** A ```json fence around the whole answer. */
-const WHOLE_FENCE = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i;
+/** A ```json fence around the whole answer, closed by three or more backticks. */
+const WHOLE_FENCE = /^\s*```(?:json)?\s*([\s\S]*?)\s*`{3,}\s*$/i;
 /**
- * The first ```json fence anywhere in the answer, closed by the first ``` that
- * ends a line. JSON keeps newlines out of its strings, so backticks inside a
- * string never end a line and never close the fence early.
+ * The first ```json fence anywhere in the answer, closed by the first run of
+ * three or more backticks that ends a line (so a ```` closer is not read as a
+ * backtick of JSON and then ```). JSON keeps newlines out of its strings, so
+ * backticks inside a string never end a line and never close the fence early.
  */
-const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*```[^\S\n]*(?:\n|$)/i;
+const FIRST_FENCE = /```(?:json)?\s*([\s\S]*?)\s*`{3,}[^\S\n]*(?:\n|$)/i;
 /** The first ```json fence, closed by the next ``` wherever it is (`Here: ```json {} ``` thanks`). */
 const FIRST_FENCE_INLINE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
 
@@ -119,7 +120,8 @@ const FIRST_FENCE_INLINE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
  *   string in it holds backticks);
  * - prose around a fence, as local models often answer ("Here are the
  *   moments:" and then a ```json block): the inside of the first fence,
- *   which ends at the first ``` that ends a line, or else at the next ```.
+ *   which ends at the first run of three or more backticks that ends a line,
+ *   or else at the next ```.
  *
  * strip_code_fence in the Rust crate (clipy-local-moments) does the same; both
  * are tested against one list of cases in its tests/code-fences.json.

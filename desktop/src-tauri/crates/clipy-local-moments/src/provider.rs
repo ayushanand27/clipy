@@ -531,7 +531,8 @@ async fn one_attempt(
 ///   string in it holds backticks);
 /// - prose around a fence, as local models often answer ("Here are the
 ///   moments:" and then a ```json block): the inside of the first fence,
-///   which ends at the first ``` that ends a line, or else at the next ```.
+///   which ends at the first run of three or more backticks that ends a line,
+///   or else at the next ```.
 ///
 /// Both implementations are tested against tests/code-fences.json.
 fn strip_code_fence(text: &str) -> &str {
@@ -556,33 +557,45 @@ fn after_opening_fence(rest: &str) -> &str {
     rest.trim_start_matches(js::is_space)
 }
 
-/// `/^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i`: a fence around the whole answer.
+/// `/^\s*```(?:json)?\s*([\s\S]*?)\s*`{3,}\s*$/i`: a fence around the whole
+/// answer, closed by three or more backticks.
 fn whole_fence(text: &str) -> Option<&str> {
     let rest = text.trim_start_matches(js::is_space).strip_prefix("```")?;
-    let inner = after_opening_fence(rest)
-        .trim_end_matches(js::is_space)
-        .strip_suffix("```")?;
+    let rest = after_opening_fence(rest).trim_end_matches(js::is_space);
+    let inner = rest.trim_end_matches('`');
+    if rest.len() - inner.len() < 3 {
+        return None;
+    }
     Some(inner.trim_end_matches(js::is_space))
 }
 
 /// The first fence anywhere in the answer:
-/// `/```(?:json)?\s*([\s\S]*?)\s*```[^\S\n]*(?:\n|$)/i`, closed by the first
-/// ``` that ends a line, or else `/```(?:json)?\s*([\s\S]*?)\s*```/i`, closed by
-/// the next ```. JSON keeps newlines out of its strings, so backticks inside a
-/// string never end a line and never close the fence early.
+/// `/```(?:json)?\s*([\s\S]*?)\s*`{3,}[^\S\n]*(?:\n|$)/i`, closed by the first
+/// run of three or more backticks that ends a line, or else
+/// `/```(?:json)?\s*([\s\S]*?)\s*```/i`, closed by the next ```. JSON keeps
+/// newlines out of its strings, so backticks inside a string never end a line
+/// and never close the fence early.
 fn first_fence(text: &str) -> Option<&str> {
     let open = text.find("```")?;
     let rest = after_opening_fence(&text[open + 3..]);
-    let ends_line = |at: usize| {
-        let mut after = rest[at + 3..]
+    let bytes = rest.as_bytes();
+    // Each whole run of three or more backticks, as (start, end).
+    let mut runs = (0..bytes.len())
+        .filter(|&at| bytes[at] == b'`' && (at == 0 || bytes[at - 1] != b'`'))
+        .map(|start| {
+            let len = bytes[start..].iter().take_while(|&&b| b == b'`').count();
+            (start, start + len)
+        })
+        .filter(|&(start, end)| end - start >= 3);
+    let ends_line = |end: usize| {
+        let mut after = rest[end..]
             .chars()
             .skip_while(|&c| c != '\n' && js::is_space(c));
         matches!(after.next(), None | Some('\n'))
     };
-    let close = rest
-        .match_indices("```")
-        .map(|(at, _)| at)
-        .find(|&at| ends_line(at))
+    let close = runs
+        .find(|&(_, end)| ends_line(end))
+        .map(|(start, _)| start)
         .or_else(|| rest.find("```"))?;
     Some(rest[..close].trim_end_matches(js::is_space))
 }
