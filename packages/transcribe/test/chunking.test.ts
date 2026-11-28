@@ -9,6 +9,7 @@ import {
   speechSecIn,
   tokensInCore,
   trimToSpeech,
+  wordJoinerFor,
   type ChunkPlan,
   type SilenceSpan,
 } from "../src/chunking.js";
@@ -443,5 +444,36 @@ describe("grouping", () => {
     it("does not break on a closing quote with no sentence end before it", () => {
       expect(twoWords("done”")).toEqual(["done” next"]);
     });
+  });
+});
+
+describe("wordJoinerFor", () => {
+  it("joins with nothing for languages written without spaces, in each provider's code style", () => {
+    for (const code of ["ja", "jpn", "zh", "zh-CN", "zh_tw", "cmn", "zho", "yue", "th", "tha", "lo", "lao", "my", "mya", "km", "khm", "JA"]) {
+      expect(wordJoinerFor(code), code).toBe("");
+    }
+  });
+
+  it("joins with a space otherwise, and when the language is unknown", () => {
+    for (const code of ["en", "en_us", "eng", "de", "ko", "kor", "vi", "", undefined, null]) {
+      expect(wordJoinerFor(code), String(code)).toBe(" ");
+    }
+  });
+
+  it("groups Japanese words into a sentence with no spaces", () => {
+    const words = [
+      { start: 0, end: 0.4, text: "今日" },
+      { start: 0.4, end: 0.6, text: "は" },
+      { start: 0.6, end: 1.2, text: "いい" },
+      { start: 1.2, end: 1.8, text: "天気" },
+      { start: 1.8, end: 3.5, text: "です。" },
+      { start: 3.6, end: 4, text: "散歩" },
+      { start: 4, end: 4.3, text: "に" },
+      { start: 4.3, end: 5, text: "行こう" },
+    ];
+    expect(groupWordsIntoSegments(words, wordJoinerFor("ja"))).toEqual([
+      { start: 0, end: 3.5, text: "今日はいい天気です。" },
+      { start: 3.6, end: 5, text: "散歩に行こう" },
+    ]);
   });
 });
