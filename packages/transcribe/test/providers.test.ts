@@ -11,6 +11,7 @@ import { ProviderError, request, requestJson, retryAfterMs } from "../src/provid
 import { languageCode } from "../src/providers/common.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { audioInput, fakeServer, ff, formData, hasFfmpeg, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
+import { speechmaticsWords, transcribeSpeechmatics } from "../src/providers/speechmatics.js";
 
 const KEY = "fake-test-key-SECRETKEY-123";
 const SECRET_TEXT = "the-secret-transcript-words";
@@ -384,6 +385,174 @@ describe("elevenlabs", () => {
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { detail: SECRET_TEXT }, 422));
     await expectSafeError(transcribeElevenLabs(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "elevenlabs", 422);
+  });
+});
+
+describe("speechmatics", () => {
+  const word = (content: string, start: number, end: number, language = "en") => ({
+    type: "word",
+    start_time: start,
+    end_time: end,
+    alternatives: [{ content, confidence: 0.9, language }],
+  });
+  const punct = (content: string, at: number, attaches_to = "previous", is_eos = false) => ({
+    type: "punctuation",
+    start_time: at,
+    end_time: at,
+    attaches_to,
+    is_eos,
+    alternatives: [{ content, confidence: 1 }],
+  });
+
+  it("posts the job as multipart with a Bearer key, polls, and groups words (seconds) into segments", async () => {
+    let polls = 0;
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/jobs" && req.method === "POST") return json(res, { id: "j1" }, 201);
+      if (req.url === "/v2/jobs/j1") {
+        polls++;
+        return json(res, { job: { id: "j1", status: polls < 2 ? "running" : "done", data_name: "audio.wav" } });
+      }
+      if (req.url === "/v2/jobs/j1/transcript?format=json-v2")
+        return json(res, {
+          format: "2.9",
+          metadata: { type: "transcription", language_pack_info: { word_delimiter: " " } },
+          results: [
+            word("One", 0.1, 0.4),
+            punct(",", 0.4),
+            word("two", 0.45, 3.5),
+            punct(".", 3.5, "previous", true),
+            { type: "entity", start_time: 4, end_time: 4.5, alternatives: [{ content: "ignored" }] },
+            word("Three", 5, 5.4),
+          ],
+        });
+      json(res, {}, 404);
+    });
+    const input = await audioInput(6);
+    const r = await transcribeSpeechmatics(input, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([
+      { startMs: 100, endMs: 3500, text: "One, two." },
+      { startMs: 5000, endMs: 5400, text: "Three" },
+    ]);
+    expect(r.language).toBe("en");
+    expect(r.engine).toBe("speechmatics");
+    expect(r.gaps).toEqual([]);
+    expect(polls).toBe(2);
+    expect(input.progress.at(-1)).toBe(1);
+    for (const req of server.requests) expect(req.headers.authorization).toBe(`Bearer ${KEY}`);
+    const form = await formData(server.requests[0]);
+    expect(JSON.parse(String(form.get("config")))).toEqual({ type: "transcription", transcription_config: { language: "auto" } });
+    expect((form.get("data_file") as File).size).toBe(44 + 6 * 32000);
+  });
+
+  it("passes the model and joins words with the language's delimiter", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "j2" }, 201);
+      if (req.url === "/v2/jobs/j2") return json(res, { job: { id: "j2", status: "done" } });
+      return json(res, {
+        metadata: { language_pack_info: { word_delimiter: "" } },
+        results: [word("こんにちは", 0, 0.8, "ja"), word("世界", 0.8, 1.2, "ja"), punct("。", 1.2)],
+      });
+    });
+    const r = await transcribeSpeechmatics(await audioInput(2), { apiKey: KEY, baseUrl: server.url, model: "enhanced" }, { pollIntervalMs: 5 });
+    const form = await formData(server.requests[0]);
+    expect(JSON.parse(String(form.get("config"))).transcription_config).toEqual({ language: "auto", model: "enhanced" });
+    expect(r.segments).toEqual([{ startMs: 0, endMs: 1200, text: "こんにちは世界。" }]);
+    expect(r.language).toBe("ja");
+    expect(r.engine).toBe("speechmatics:enhanced");
+  });
+
+  it.runIf(hasFfmpeg)("is reached through transcribe() with kind speechmatics", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "e2e" }, 201);
+      if (req.url === "/v2/jobs/e2e") return json(res, { job: { id: "e2e", status: "done" } });
+      return json(res, { results: [word("ok", 0, 1)] });
+    });
+    const dir = tempDir();
+    const media = join(dir, "tone.m4a");
+    ff(["-f", "lavfi", "-i", "sine=duration=2", "-c:a", "aac", media]);
+    const r = await transcribe(media, { kind: "speechmatics", apiKey: KEY, baseUrl: server.url });
+    expect(r).toEqual({ segments: [{ startMs: 0, endMs: 1000, text: "ok" }], engine: "speechmatics", language: "en", gaps: [] });
+  });
+
+  it("joins punctuation onto the word it attaches to", () => {
+    expect(
+      speechmaticsWords([
+        punct("\u201c", 0, "next"),
+        word("well", 0, 0.3),
+        punct("-", 0.3, "both"),
+        word("known", 0.3, 0.6),
+        punct("\u201d", 0.6),
+        punct("&", 0.7, "none"),
+        word("done", 0.8, 1),
+      ]),
+    ).toEqual([
+      { start: 0, end: 0.6, text: "\u201cwell-known\u201d" },
+      { start: 0.7, end: 0.7, text: "&" },
+      { start: 0.8, end: 1, text: "done" },
+    ]);
+    expect(speechmaticsWords([])).toEqual([]);
+  });
+
+  it("fails cleanly when the job is rejected, without the provider's message", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "j3" }, 201);
+      return json(res, { job: { id: "j3", status: "rejected", errors: [{ message: SECRET_TEXT }] } });
+    });
+    const err = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toBe("speechmatics transcription failed: the provider reported an error for this audio");
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("reports HTTP errors safely, on the job and on the transcript", async () => {
+    server = await fakeServer((_req, res) => json(res, { error: SECRET_TEXT, detail: KEY }, 401));
+    await expectSafeError(transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "speechmatics", 401);
+    await server.close();
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "j4" }, 201);
+      if (req.url === "/v2/jobs/j4") return json(res, { job: { id: "j4", status: "done" } });
+      return json(res, { error: SECRET_TEXT }, 500);
+    });
+    await expectSafeError(transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }), "speechmatics", 500);
+  });
+
+  it("stops when cancelled during the upload", async () => {
+    server = await fakeServer(() => new Promise(() => undefined));
+    const ac = new AbortController();
+    const input = { ...(await audioInput(1)), signal: ac.signal };
+    const p = transcribeSpeechmatics(input, { apiKey: KEY, baseUrl: server.url });
+    setTimeout(() => ac.abort(), 50);
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("stops when cancelled while polling, and polls no more", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "j5" }, 201);
+      return json(res, { job: { id: "j5", status: "running" } });
+    });
+    const ac = new AbortController();
+    const input = { ...(await audioInput(1)), signal: ac.signal };
+    const p = transcribeSpeechmatics(input, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 10_000 });
+    const deadline = Date.now() + 5000;
+    while (server.requests.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    const abortedAt = Date.now();
+    ac.abort();
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    // Cancelled during the wait between polls, not after it.
+    expect(Date.now() - abortedAt).toBeLessThan(2000);
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("gives up after the time limit while the job is still running", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "j6" }, 201);
+      return json(res, { job: { id: "j6", status: "running" } });
+    });
+    const err = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5, timeoutMs: 30 }).catch(
+      (e: Error) => e,
+    );
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toMatch(/speechmatics.*timed out/);
   });
 });
 

@@ -193,6 +193,19 @@ describe("env vars override the file", () => {
     expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "none" }).transcription).toEqual({ kind: "none" });
   });
 
+  it("accepts Speechmatics with a key, from the file or from env vars", () => {
+    saveConfig({ transcription: { kind: "speechmatics", apiKey: "sm-file", model: "enhanced" } }, env);
+    expect(loadConfig(env).transcription).toEqual({ kind: "speechmatics", apiKey: "sm-file", model: "enhanced" });
+    const empty = { CLIPY_LOCAL_CONFIG: join(dir, "absent.json") };
+    expect(loadConfig({ ...empty, CLIPY_TRANSCRIBE: "speechmatics", CLIPY_TRANSCRIBE_API_KEY: "sm-env" }).transcription).toEqual({
+      kind: "speechmatics",
+      apiKey: "sm-env",
+    });
+    expect(errorOf(() => loadConfig({ ...empty, CLIPY_TRANSCRIBE: "speechmatics" })).message).toMatch(
+      /speechmatics needs an API key.*CLIPY_TRANSCRIBE_API_KEY/,
+    );
+  });
+
   it("rejects unknown names in env vars", () => {
     expect(errorOf(() => loadConfig({ ...env, CLIPY_MODEL_PROVIDER: "anthropic" })).message).toMatch(
       /CLIPY_MODEL_PROVIDER must be one of openrouter, openai/,

@@ -24,7 +24,7 @@ export type TranscriptionConfig =
   | { kind: "local"; model: LocalModelId; language?: string }
   | { kind: "openai-compatible"; baseUrl: string; apiKey: string; model: string; language?: string }
   | {
-      kind: "deepgram" | "assemblyai" | "elevenlabs" | "gemini";
+      kind: "deepgram" | "assemblyai" | "elevenlabs" | "gemini" | "speechmatics";
       apiKey: string;
       model?: string;
       baseUrl?: string;
