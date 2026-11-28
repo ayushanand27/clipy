@@ -104,8 +104,8 @@ jobs:
         run: node scripts/workflow-pins.test.mjs
 
   # The three standalone desktop crates on Linux. macOS runs them in
-  # desktop-macos; the full app crate does not build on Linux yet
-  # (clipy-recorder/clipy#83).
+  # desktop-macos; the full app crate does not build on Linux until
+  # upstream issue clipy-recorder/clipy#83 is fixed.
   crates-linux:
     name: Local crates (Linux)
     runs-on: ubuntu-24.04
@@ -184,8 +184,9 @@ jobs:
           pnpm exec tsc --noEmit
           pnpm run build
 
-      # The window's own Vitest suite (desktop/src), which no other job runs.
-      # --if-present: the test script arrives with the Vitest setup (issue-30).
+      # Runs the desktop tests once desktop/package.json has a test script.
+      # It has none yet (the Vitest setup in issue-30 adds it), so for now
+      # --if-present makes this step do nothing.
       - name: Window tests
         run: pnpm run --if-present test
 
@@ -266,6 +267,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm tauri:icon
       - run: pnpm run build
+      # As on macOS: does nothing until desktop/package.json has a test script.
       - name: Window tests
         run: pnpm run --if-present test
 
