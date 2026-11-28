@@ -281,8 +281,9 @@ export function SettingRow({
 }) {
   const id = useId();
   // A row with controls is a named group, so a screen reader that tabs into
-  // its select or fields says which setting they belong to.
-  const grouped = trailing !== undefined || children !== undefined;
+  // its select or fields says which setting they belong to. Truthiness, as in
+  // the render below: `{cond && <X />}` passes false when nothing is shown.
+  const grouped = Boolean(trailing) || Boolean(children);
   return (
     <div
       role={grouped ? "group" : undefined}
