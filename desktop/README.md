@@ -91,12 +91,16 @@ sudo apt-get install pkg-config libclang-dev libwebkit2gtk-4.1-dev libasound2-de
 
 `src-tauri/.cargo/config.toml` points `FFMPEG_DIR` at the macOS FFmpeg
 folder, so on Linux point it at the system FFmpeg instead, as a folder with
-`include` and `lib` in it:
+`include` and `lib` in it. Ubuntu keeps those under a folder named for the
+CPU (`x86_64-linux-gnu` on Intel and AMD, `aarch64-linux-gnu` on arm64), and
+`gcc -dumpmachine` prints that name:
 
 ```bash
+triplet="$(gcc -dumpmachine)"
 mkdir -p /tmp/ffmpeg
-ln -s /usr/include/x86_64-linux-gnu /tmp/ffmpeg/include
-ln -s /usr/lib/x86_64-linux-gnu /tmp/ffmpeg/lib
+ln -s "/usr/include/$triplet" /tmp/ffmpeg/include
+ln -s "/usr/lib/$triplet" /tmp/ffmpeg/lib
+test -f /tmp/ffmpeg/include/libavutil/avutil.h   # fails if the folder name is wrong
 pnpm install --frozen-lockfile && pnpm tauri:icon && pnpm run build
 cd src-tauri && FFMPEG_DIR=/tmp/ffmpeg cargo check --locked
 ```
