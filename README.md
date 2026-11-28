@@ -194,8 +194,9 @@ The full product docs live at [clipy.online/docs](https://clipy.online/docs).
 ## Record with the Clipy app
 
 1. Download Clipy from [clipy.online/download](https://clipy.online/download)
-   (desktop, iPhone, iPad and Android), add the
-   [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl),
+   (desktop, iPhone and iPad), get the Android app on
+   [Google Play](https://play.google.com/store/apps/details?id=online.clipy.android),
+   add the [Chrome extension](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl),
    or use Clipy in the browser at [clipy.online](https://clipy.online), with
    nothing to install.
 2. Pick a tab, window or screen, and turn the camera and mic on or off.
