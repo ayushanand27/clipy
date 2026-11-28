@@ -20,10 +20,9 @@
  * | `CLIPY_LOCAL_CONFIG` | the file's path |
  *
  * A key saved in the file is only ever sent to the endpoint it was saved for.
- * When an env var switches to another provider, the saved key and model are
- * dropped; when it only moves the base URL, the saved key is dropped and the
- * model name is kept. The spoken language is kept in both cases: it is not a
- * secret and belongs to the recordings, not to a provider.
+ * When an env var switches to another provider, the saved key, model and
+ * spoken language are dropped; when it only moves the base URL, the saved key
+ * is dropped and the model name and language are kept.
  *
  * Nothing here prints or logs, and error messages never contain a key.
  * Telemetry is always off in this edition.
@@ -249,15 +248,18 @@ function mergeTranscription(stored: StoredTranscription | undefined, env: NodeJS
   let modelSource: ConfigSource = stored && "model" in stored && stored.model ? "file" : "default";
   type Draft = { kind: StoredTranscriptionKind; apiKey?: string; model?: string; baseUrl?: string; language?: string };
   let draft: Draft = { ...(stored ?? DEFAULT_TRANSCRIPTION) };
-  // The saved spoken language survives the provider switches below, which
-  // drop the rest. CLIPY_TRANSCRIBE_LANGUAGE is checked and applied in
-  // resolveTranscription, so explainConfig never throws over it.
-  const language = draft.language;
+  // The saved spoken language survives a base URL move, like the model name,
+  // but not a CLIPY_TRANSCRIBE switch: the new provider may not take it (the
+  // local english-fast model takes only English). CLIPY_TRANSCRIBE_LANGUAGE is
+  // checked and applied in resolveTranscription, so explainConfig never throws over it.
+  let language = draft.language;
   if (envKind) {
     const kind = oneOf(TRANSCRIPTION_KINDS, envKind, "CLIPY_TRANSCRIBE");
     if (kind !== draft.kind) {
       if (draft.apiKey) notes.push("saved transcription key not used: CLIPY_TRANSCRIBE switched provider");
       if (modelSource === "file") notes.push("saved transcription model not used: CLIPY_TRANSCRIBE switched provider");
+      if (language) notes.push("saved transcription language not used: CLIPY_TRANSCRIBE switched provider");
+      language = undefined;
       draft = { kind };
       modelSource = "default";
     }

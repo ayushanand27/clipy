@@ -592,9 +592,19 @@ describe("transcription language", () => {
     expect(loadConfig({ ...env, CLIPY_TRANSCRIBE_LANGUAGE: " " }).transcription).toMatchObject({ language: "de" });
   });
 
-  it("is kept when an env var switches provider or base URL, unlike the key", () => {
+  it("is dropped when CLIPY_TRANSCRIBE switches provider, like the key", () => {
     saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-file", language: "ja" } }, env);
-    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "gemini", CLIPY_TRANSCRIBE_API_KEY: "g" }).transcription).toEqual({ kind: "gemini", apiKey: "g", language: "ja" });
+    // The saved "ja" would stop the English-only local model.
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "local" }).transcription).toEqual({ kind: "local", model: "english-fast" });
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "gemini", CLIPY_TRANSCRIBE_API_KEY: "g" }).transcription).toEqual({ kind: "gemini", apiKey: "g" });
+    expect(explainConfig({ ...env, CLIPY_TRANSCRIBE: "local" }).notes).toContain("saved transcription language not used: CLIPY_TRANSCRIBE switched provider");
+    // Naming the same provider is not a switch, and CLIPY_TRANSCRIBE_LANGUAGE still applies after one.
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "deepgram" }).transcription).toMatchObject({ language: "ja" });
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "gemini", CLIPY_TRANSCRIBE_API_KEY: "g", CLIPY_TRANSCRIBE_LANGUAGE: "ja" }).transcription).toMatchObject({ language: "ja" });
+  });
+
+  it("is kept when only the base URL moves, like the model name", () => {
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-file", language: "ja" } }, env);
     expect(loadConfig({ ...env, CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1", CLIPY_TRANSCRIBE_MODEL: "m" }).transcription).toEqual({
       kind: "openai-compatible",
       baseUrl: "http://127.0.0.1:8000/v1",
