@@ -126,10 +126,10 @@ other caption language:
    size, only if status showed it missing. **Ask before running any of it.**
 3. Use the same yt-dlp the CLI uses, the one the failed import already ran.
    Run `clipy doctor` and read its `yt-dlp` line, which prints which one that
-   is: the `yt-dlp` on the `PATH` when there is one, otherwise Clipy's own
-   copy in `~/.clipy/bin` (`~/.clipy/bin/yt-dlp`, or
-   `~/.clipy/bin/yt-dlp.exe` on Windows, which is
-   `%USERPROFILE%\.clipy\bin\yt-dlp.exe`). Do not download another copy.
+   is: Clipy's own copy in `~/.clipy/bin` when it is there
+   (`~/.clipy/bin/yt-dlp`, or `~/.clipy/bin/yt-dlp.exe` on Windows, which is
+   `%USERPROFILE%\.clipy\bin\yt-dlp.exe`), otherwise the `yt-dlp` on the
+   `PATH`. Do not download another copy.
 4. After the user agrees (and after any missing setup from above), fetch the
    video into the current folder:
 
@@ -137,8 +137,8 @@ other caption language:
    <yt-dlp> --ignore-config --no-playlist -f "b[height<=720]/b" -o "youtube-<id>.%(ext)s" --print after_move:filepath "<url>"
    ```
 
-   Put the yt-dlp from the step above in place of `<yt-dlp>`: `yt-dlp` when
-   it is the one on the `PATH`, or the full path of Clipy's copy. It prints
+   Put the yt-dlp from the step above in place of `<yt-dlp>`: the full path
+   of Clipy's copy, or `yt-dlp` when it is the one on the `PATH`. It prints
    the path of the saved file. Then import that file:
 
    ```bash
