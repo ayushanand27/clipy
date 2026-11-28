@@ -3,7 +3,7 @@ import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
 import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
-import { uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
+import { languageCode, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ELEVENLABS_BASE_URL = "https://api.elevenlabs.io";
 export const ELEVENLABS_DEFAULT_MODEL = "scribe_v2";
@@ -47,7 +47,8 @@ export async function transcribeElevenLabs(
   input.onProgress?.(1);
   return {
     segments: toTimeline(groupWordsIntoSegments(words), input.info.durationSec),
-    language: parsed.data.language_code ?? undefined,
+    // ISO 639-3 ("eng") for most languages.
+    language: languageCode(parsed.data.language_code),
     engine: `elevenlabs:${model}`,
     gaps: [],
   };
