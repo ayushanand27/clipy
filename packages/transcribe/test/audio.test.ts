@@ -151,6 +151,13 @@ describe("a file ffmpeg cannot open", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")("says a folder is a folder when ffmpeg reports it as permission denied, as on Windows", async () => {
+    process.env.CLIPY_FFMPEG = fakeFfmpeg("Error opening input files: Permission denied");
+    for (const config of kinds) {
+      await expect(transcribe(folder, config)).rejects.toThrow(`${folder} is a folder`);
+    }
+  });
+
   it.skipIf(process.platform === "win32")("reads the cause in older ffmpeg's format too", async () => {
     // ffmpeg before 6 prints "<input>: <reason>" with no "Error opening input" line.
     process.env.CLIPY_FFMPEG = fakeFfmpeg(`file:${folder}: Is a directory`);
