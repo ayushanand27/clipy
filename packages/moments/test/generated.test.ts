@@ -8,17 +8,27 @@ import { FORBIDDEN, findForbidden } from "../../../scripts/sync-from-monorepo.mj
 const generated = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "generated");
 const files = readdirSync(generated).filter((f) => f.endsWith(".ts"));
 
+// Split on LF or CRLF: a Windows checkout with core.autocrlf turns every
+// line ending into CRLF, and the header check should not care.
+function expectHeaderOnly(text: string): void {
+  const lines = text.split(/\r?\n/);
+  expect(lines[0]).toBe("// SPDX-License-Identifier: Apache-2.0");
+  expect(lines[1]).toMatch(/^\/\/ GENERATED from lib\//);
+  // The printer puts any comment on its own line; none survive past the header.
+  expect(lines.slice(2).filter((l) => /^\s*(\/\/|\/\*|\*)/.test(l))).toEqual([]);
+}
+
 describe("generated files", () => {
   it("exist", () => {
     expect(files.sort()).toEqual(["drawStrokes.ts", "keyMomentsCursorContext.ts", "keyMomentsFusion.ts", "localMomentPlan.ts", "types.ts"]);
   });
 
   it.each(files)("%s carries the license header and no comments beyond it", (name) => {
-    const lines = readFileSync(join(generated, name), "utf8").split("\n");
-    expect(lines[0]).toBe("// SPDX-License-Identifier: Apache-2.0");
-    expect(lines[1]).toMatch(/^\/\/ GENERATED from lib\//);
-    // The printer puts any comment on its own line; none survive past the header.
-    expect(lines.slice(2).filter((l) => /^\s*(\/\/|\/\*|\*)/.test(l))).toEqual([]);
+    expectHeaderOnly(readFileSync(join(generated, name), "utf8"));
+  });
+
+  it.each(files)("%s passes the same check with Windows line endings", (name) => {
+    expectHeaderOnly(readFileSync(join(generated, name), "utf8").replace(/\r?\n/g, "\r\n"));
   });
 
   it.each(files)("%s contains no internal terms", (name) => {
