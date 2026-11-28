@@ -1,9 +1,8 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ffmpegPath, ffprobePath, findExecutable } from "../src/proc.js";
-import { FAKE_FFMPEG } from "./fakeTools.js";
 
 const tempDirs: string[] = [];
 
@@ -152,15 +151,24 @@ describe("ffprobePath", () => {
 });
 
 describe("findExecutable with another platform's rules", () => {
-  // FAKE_FFMPEG is a native path on this machine: /tmp/... here, C:\...\Temp\...
-  // on Windows. The capture tests pass it as CLIPY_FFMPEG while asking for
-  // Linux or macOS rules, so it has to stay a path under every platform.
-  it.each(["linux", "darwin", "win32"] as const)("uses a native path as it is under %s rules", (platform) => {
-    expect(findExecutable(FAKE_FFMPEG, platform, { PATH: "" })).toBe(FAKE_FFMPEG);
-  });
-
-  it("still looks a bare name up on PATH", () => {
-    expect(findExecutable("ffmpeg", "linux", { PATH: dirname(FAKE_FFMPEG) })).toBe(FAKE_FFMPEG);
+  // On Windows, join() gives a path with backslashes (C:\...\Temp\...\mine-ffmpeg).
+  // The ffmpegPath and ffprobePath tests above pass such a path as
+  // CLIPY_FFMPEG or CLIPY_FFPROBE while asking for Linux rules, so a path
+  // with only backslashes must stay a path under Linux and macOS rules too.
+  // A relative name with no forward slash, such as tools\ffmpeg, shows this
+  // on any machine: on Windows it is a file in a tools folder, elsewhere it
+  // is one file whose name contains a backslash.
+  it.each(["linux", "darwin"] as const)("uses a backslash path as it is under %s rules", (platform) => {
+    const dir = tempDir();
+    if (process.platform === "win32") mkdirSync(join(dir, "tools"));
+    stub(dir, "tools\\ffmpeg");
+    const before = process.cwd();
+    process.chdir(dir);
+    try {
+      expect(findExecutable("tools\\ffmpeg", platform, { PATH: "" })).toBe("tools\\ffmpeg");
+    } finally {
+      process.chdir(before);
+    }
   });
 
   // The same mistake, seen from a Linux or macOS machine: a name with a
