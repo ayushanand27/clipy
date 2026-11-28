@@ -15,7 +15,7 @@
  * | `CLIPY_TRANSCRIBE` | `transcription.kind` |
  * | `CLIPY_TRANSCRIBE_API_KEY` | `transcription.apiKey` |
  * | `CLIPY_TRANSCRIBE_MODEL` | `transcription.model` |
- * | `CLIPY_TRANSCRIBE_BASE_URL` | `transcription.baseUrl` (OpenAI-compatible only) |
+ * | `CLIPY_TRANSCRIBE_BASE_URL` | `transcription.baseUrl` (OpenAI-compatible only; with nothing saved, picks it) |
  * | `CLIPY_LOCAL_CONFIG` | the file's path |
  *
  * A key saved in the file is only ever sent to the endpoint it was saved for.
@@ -165,6 +165,9 @@ function resolveModel(stored: StoredModel | null | undefined, env: NodeJS.Proces
   }
 }
 
+/** The kinds that send audio to an OpenAI-compatible endpoint, so take CLIPY_TRANSCRIBE_BASE_URL. */
+const OPENAI_COMPATIBLE_KINDS: readonly StoredTranscriptionKind[] = ["openai", "groq", "openai-compatible"];
+
 /** Where an OpenAI-compatible transcription draft would send audio, if anywhere. */
 function transcriptionBase(draft: { kind?: StoredTranscriptionKind; baseUrl?: string }): string | undefined {
   if (draft.kind === "openai" || draft.kind === "groq") return TRANSCRIPTION_PRESETS[draft.kind].baseUrl;
@@ -185,8 +188,14 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
     if (kind !== draft.kind) draft = { kind };
   }
   if (envBase) {
-    if (envKind && !["openai", "groq", "openai-compatible"].includes(envKind)) {
-      throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${envKind}.`);
+    // The kind set in the env or the file. With neither, a base URL alone picks OpenAI-compatible.
+    const chosen = (envKind || stored) ? draft.kind : undefined;
+    if (!chosen) {
+      draft = { kind: "openai-compatible" };
+    } else if (!OPENAI_COMPATIBLE_KINDS.includes(chosen)) {
+      // Never move audio for a saved Deepgram, local, ... setting to another server without being told to.
+      const fix = envKind ? "" : ` Set CLIPY_TRANSCRIBE=openai-compatible to send audio there instead (config file: ${path}).`;
+      throw new ConfigError(`CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not ${chosen}.${fix}`);
     }
     // A different endpoint never inherits the saved key. The model name is kept.
     const model = draft.model ?? defaultTranscriptionModel(draft.kind);
