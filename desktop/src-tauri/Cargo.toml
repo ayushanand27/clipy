@@ -184,6 +184,10 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     # DWMWA_CLOAKED: the window picker skips windows the compositor hides.
     "Win32_Graphics_Dwm",
+    # The agent bridge's named pipe: a DACL that allows only the current user
+    # (the user SID from the process token, turned into a descriptor).
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Com",
