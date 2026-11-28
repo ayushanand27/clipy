@@ -155,7 +155,8 @@
                 "deepgram",
                 "assemblyai",
                 "elevenlabs",
-                "gemini"
+                "gemini",
+                "speechmatics"
               ]
             },
             "apiKey": {

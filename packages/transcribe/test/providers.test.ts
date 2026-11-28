@@ -461,6 +461,18 @@ describe("speechmatics", () => {
     expect(r.engine).toBe("speechmatics:enhanced");
   });
 
+  it("sends a set spoken language instead of auto, and reports it when none comes back", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "lang" }, 201);
+      if (req.url === "/v2/jobs/lang") return json(res, { job: { id: "lang", status: "done" } });
+      return json(res, { results: [] });
+    });
+    const r = await transcribeSpeechmatics(await audioInput(1), { apiKey: KEY, baseUrl: server.url, language: "de" }, { pollIntervalMs: 5 });
+    const form = await formData(server.requests[0]);
+    expect(JSON.parse(String(form.get("config"))).transcription_config).toEqual({ language: "de" });
+    expect(r.language).toBe("de");
+  });
+
   it.runIf(hasFfmpeg)("is reached through transcribe() with kind speechmatics", async () => {
     server = await fakeServer((req, res) => {
       if (req.method === "POST") return json(res, { id: "e2e" }, 201);

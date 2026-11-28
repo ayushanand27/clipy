@@ -2,8 +2,8 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson, sleep } from "./http.js";
-import { groupWordsIntoSegments, toTimeline, type TimedWord } from "../chunking.js";
-import type { AudioInput, EngineOutput } from "./common.js";
+import { clampSegments, groupWordsIntoSegments, toTimeline, type TimedWord } from "../chunking.js";
+import { languageCode, type AudioInput, type EngineOutput } from "./common.js";
 
 export const SPEECHMATICS_BASE_URL = "https://eu1.asr.api.speechmatics.com";
 
@@ -72,7 +72,7 @@ export function speechmaticsWords(results: z.infer<typeof Item>[]): TimedWord[] 
 
 export async function transcribeSpeechmatics(
   input: AudioInput,
-  config: { apiKey: string; model?: string; baseUrl?: string },
+  config: { apiKey: string; model?: string; baseUrl?: string; language?: string },
   limits: SpeechmaticsLimits = {},
 ): Promise<EngineOutput> {
   const provider = "speechmatics";
@@ -81,9 +81,9 @@ export async function transcribeSpeechmatics(
   const pollMs = limits.pollIntervalMs ?? 3000;
   const timeoutMs = limits.timeoutMs ?? 60 * 60 * 1000;
 
-  // "auto" asks the service to identify the language; the model, when set, is
-  // Speechmatics' operating point (for example "standard" or "enhanced").
-  const transcription: Record<string, unknown> = { language: "auto" };
+  // A given language replaces "auto", which asks the service to identify it.
+  // The model, when set, is Speechmatics' operating point ("standard", "enhanced").
+  const transcription: Record<string, unknown> = { language: config.language ?? "auto" };
   if (config.model) transcription.model = config.model;
   const audio = await readFile(input.wavPath);
   const form = new FormData();
@@ -116,8 +116,8 @@ export async function transcribeSpeechmatics(
   const language = transcript.data.results.find((r) => r.type === "word")?.alternatives?.[0]?.language;
   input.onProgress?.(1);
   return {
-    segments: toTimeline(groupWordsIntoSegments(words, joiner)),
-    language,
+    segments: toTimeline(clampSegments(groupWordsIntoSegments(words, joiner), input.info.durationSec)),
+    language: languageCode(language) ?? config.language,
     engine: `speechmatics${config.model ? `:${config.model}` : ""}`,
     gaps: [],
   };
