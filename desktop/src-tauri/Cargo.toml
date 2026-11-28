@@ -98,6 +98,12 @@ regex = "1"
 cpal = "0.15"
 ffmpeg = { package = "ffmpeg-next", git = "https://github.com/CapSoftware/rust-ffmpeg", rev = "49db1fede112" }
 
+# Image decode/encode for clipboard history thumbnails and camera
+# backgrounds. `clipboard_history.rs` and `camera_effects.rs` use it on every
+# platform, so it cannot sit under the macOS and Windows tables only: Linux
+# did not resolve it at all.
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
+
 # Phase 3 — clipboard + native notifications
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-notification = "2"
@@ -117,7 +123,6 @@ clipy-local-edition = { path = "crates/clipy-local-edition", optional = true }
 security-framework = "3"
 cap-camera = { git = "https://github.com/CapSoftware/Cap", rev = "52b0acc85570abf77748fe5533a42fbc0f2de556", package = "cap-camera" }
 cap-camera-ffmpeg = { git = "https://github.com/CapSoftware/Cap", rev = "52b0acc85570abf77748fe5533a42fbc0f2de556", package = "cap-camera-ffmpeg" }
-image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
 # Camera preview socket (`camera_preview_ws.rs`), the transport Cap uses for
 # its camera window.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
@@ -212,7 +217,6 @@ windows = { version = "0.58", features = [
     # Clipboard history pastes into the previous window with SendInput.
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
-image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 # Expired local recordings go to the Recycle Bin, as macOS sends them to the
 # Trash: recoverable, never silently gone.
 trash = "5"

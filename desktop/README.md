@@ -52,6 +52,36 @@ The recorder encodes through FFmpeg 7.
   to the app. The recorder encodes H.264 with libx264 on Windows, so the build
   needs FFmpeg with x264.
 
+### Linux (compiles, does not record yet)
+
+Clipy Local compiles on Linux so that recording can be added there later;
+starting a recording says it is not supported on Linux yet. CI checks this on
+Ubuntu 24.04. To do the same check yourself, install Tauri's WebKitGTK stack,
+ALSA for audio devices, and the FFmpeg headers and libclang that the FFmpeg
+crates need:
+
+```bash
+sudo apt-get install pkg-config libclang-dev libwebkit2gtk-4.1-dev libasound2-dev \
+  libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev \
+  libavutil-dev libswresample-dev libswscale-dev
+```
+
+`src-tauri/.cargo/config.toml` points `FFMPEG_DIR` at the macOS FFmpeg
+folder, so on Linux point it at the system FFmpeg instead, as a folder with
+`include` and `lib` in it:
+
+```bash
+mkdir -p /tmp/ffmpeg
+ln -s /usr/include/x86_64-linux-gnu /tmp/ffmpeg/include
+ln -s /usr/lib/x86_64-linux-gnu /tmp/ffmpeg/lib
+pnpm install --frozen-lockfile && pnpm tauri:icon && pnpm run build
+cd src-tauri && FFMPEG_DIR=/tmp/ffmpeg cargo check --locked
+```
+
+Ubuntu 24.04 ships FFmpeg 6.1, not the FFmpeg 7 the macOS and Windows builds
+use. That is enough for a compile check; recording on Linux will need its own
+look at the FFmpeg version.
+
 ### macOS permissions
 
 A self-built app is signed ad hoc. macOS ties the Screen Recording and
