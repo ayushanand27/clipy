@@ -18,6 +18,7 @@
                 "openai",
                 "gemini",
                 "groq",
+                "mistral",
                 "ollama",
                 "lmstudio",
                 "custom"
@@ -78,6 +79,9 @@
                 "english-fast",
                 "multilingual"
               ]
+            },
+            "language": {
+              "type": "string"
             }
           },
           "required": [
@@ -102,6 +106,9 @@
             "model": {
               "type": "string",
               "minLength": 1
+            },
+            "language": {
+              "type": "string"
             }
           },
           "required": [
@@ -127,6 +134,9 @@
             "model": {
               "type": "string",
               "minLength": 1
+            },
+            "language": {
+              "type": "string"
             }
           },
           "required": [
@@ -155,6 +165,9 @@
             "model": {
               "type": "string",
               "minLength": 1
+            },
+            "language": {
+              "type": "string"
             }
           },
           "required": [

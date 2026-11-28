@@ -542,3 +542,96 @@ describe("a file with a byte order mark", () => {
     expect(errorOf(() => loadConfig(env)).message).toMatch(/not valid JSON at line 1, column 16\./);
   });
 });
+
+describe("transcription language", () => {
+  const empty = () => ({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json") });
+
+  it("is absent unless set, keeping today's behaviour", () => {
+    expect(loadConfig(empty()).transcription).toEqual({ kind: "local", model: "english-fast" });
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg" } }, env);
+    expect(loadConfig(env).transcription).toEqual({ kind: "deepgram", apiKey: "dg" });
+  });
+
+  it("is read from the file for every kind that transcribes", () => {
+    const cases = [
+      [{ kind: "local", model: "multilingual", language: "de" }, { kind: "local", model: "multilingual", language: "de" }],
+      [{ kind: "openai", apiKey: "sk", language: "ja" }, { kind: "openai-compatible", baseUrl: "https://api.openai.com/v1", apiKey: "sk", model: "whisper-1", language: "ja" }],
+      [
+        { kind: "openai-compatible", baseUrl: "http://127.0.0.1:8000/v1", model: "m", language: "fr" },
+        { kind: "openai-compatible", baseUrl: "http://127.0.0.1:8000/v1", apiKey: "", model: "m", language: "fr" },
+      ],
+      [{ kind: "gemini", apiKey: "g", model: "x", language: "hi" }, { kind: "gemini", apiKey: "g", model: "x", language: "hi" }],
+      [{ kind: "assemblyai", apiKey: "a", language: "es" }, { kind: "assemblyai", apiKey: "a", language: "es" }],
+    ] as const;
+    writeConfig({});
+    for (const [stored, resolved] of cases) {
+      writeFileSync(file, JSON.stringify({ transcription: stored }));
+      expect(loadConfig(env).transcription).toEqual(resolved);
+    }
+  });
+
+  it("is normalised to lower case when saved", () => {
+    saveConfig({ transcription: { kind: "elevenlabs", apiKey: "el", language: " JA " } }, env);
+    expect(JSON.parse(readFileSync(file, "utf8")).transcription.language).toBe("ja");
+    expect(loadConfig(env).transcription).toEqual({ kind: "elevenlabs", apiKey: "el", language: "ja" });
+  });
+
+  it("is set or overridden by CLIPY_TRANSCRIBE_LANGUAGE", () => {
+    expect(loadConfig({ ...empty(), CLIPY_TRANSCRIBE: "deepgram", CLIPY_TRANSCRIBE_API_KEY: "dg", CLIPY_TRANSCRIBE_LANGUAGE: "pt" }).transcription).toEqual({
+      kind: "deepgram",
+      apiKey: "dg",
+      language: "pt",
+    });
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg", language: "de" } }, env);
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE_LANGUAGE: "NL" }).transcription).toMatchObject({ language: "nl" });
+    // An empty value is ignored, like every other env var.
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE_LANGUAGE: " " }).transcription).toMatchObject({ language: "de" });
+  });
+
+  it("is kept when an env var switches provider or base URL, unlike the key", () => {
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg-file", language: "ja" } }, env);
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "gemini", CLIPY_TRANSCRIBE_API_KEY: "g" }).transcription).toEqual({ kind: "gemini", apiKey: "g", language: "ja" });
+    // A saved Deepgram setting only moves to another server when CLIPY_TRANSCRIBE says so.
+    expect(
+      loadConfig({ ...env, CLIPY_TRANSCRIBE: "openai-compatible", CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1", CLIPY_TRANSCRIBE_MODEL: "m" }).transcription,
+    ).toEqual({
+      kind: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      apiKey: "",
+      model: "m",
+      language: "ja",
+    });
+  });
+
+  it("rejects an invalid code in the file, naming the field and not the key", () => {
+    writeConfig({});
+    for (const language of ["english", "xx", "e", "en-US", "", 12]) {
+      // Written directly: writeConfig would refuse to save over the bad file from the last round.
+      writeFileSync(file, JSON.stringify({ transcription: { kind: "openai", apiKey: "sk-secret-123", language } }));
+      const error = errorOf(() => loadConfig(env));
+      expect(error.message).toMatch(/"transcription.language": must be a two-letter ISO 639-1 language code/);
+      expect(error.message).toContain(file);
+      expect(error.message).not.toContain("sk-secret-123");
+    }
+  });
+
+  it("rejects an invalid code in CLIPY_TRANSCRIBE_LANGUAGE, naming the variable", () => {
+    const error = errorOf(() => loadConfig({ ...empty(), CLIPY_TRANSCRIBE: "gemini", CLIPY_TRANSCRIBE_API_KEY: "g", CLIPY_TRANSCRIBE_LANGUAGE: "japanese" }));
+    expect(error.message).toMatch(/^CLIPY_TRANSCRIBE_LANGUAGE must be a two-letter ISO 639-1 language code/);
+  });
+
+  it("refuses to save an invalid code", () => {
+    expect(errorOf(() => saveConfig({ transcription: { kind: "gemini", apiKey: "g", language: "zz" } }, env)).message).toMatch(/"transcription.language"/);
+  });
+
+  it("allows English only with the english-fast model", () => {
+    expect(loadConfig({ ...empty(), CLIPY_TRANSCRIBE_LANGUAGE: "en" }).transcription).toEqual({ kind: "local", model: "english-fast", language: "en" });
+    const error = errorOf(() => loadConfig({ ...empty(), CLIPY_TRANSCRIBE_LANGUAGE: "fr" }));
+    expect(error.message).toMatch(/english-fast.*only English.*multilingual/);
+  });
+
+  it("is not part of transcription off", () => {
+    saveConfig({ transcription: { kind: "deepgram", apiKey: "dg", language: "ja" } }, env);
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE: "none" }).transcription).toEqual({ kind: "none" });
+  });
+});

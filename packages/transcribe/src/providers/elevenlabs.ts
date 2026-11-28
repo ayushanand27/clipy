@@ -20,7 +20,7 @@ const Answer = z
 
 export async function transcribeElevenLabs(
   input: AudioInput,
-  config: { apiKey: string; model?: string; baseUrl?: string },
+  config: { apiKey: string; model?: string; baseUrl?: string; language?: string },
 ): Promise<EngineOutput> {
   const provider = "elevenlabs";
   const model = config.model || ELEVENLABS_DEFAULT_MODEL;
@@ -30,6 +30,7 @@ export async function transcribeElevenLabs(
   form.append("file", new Blob([new Uint8Array(audio)], { type: "audio/wav" }), "audio.wav");
   form.append("timestamps_granularity", "word");
   form.append("tag_audio_events", "false");
+  if (config.language) form.append("language_code", config.language);
   const raw = await requestJson(
     provider,
     joinUrl(config.baseUrl || ELEVENLABS_BASE_URL, "v1/speech-to-text"),
@@ -50,7 +51,7 @@ export async function transcribeElevenLabs(
     // No "spacing" entries come back for languages written without spaces.
     segments: toTimeline(clampSegments(groupWordsIntoSegments(words, wordJoinerFor(parsed.data.language_code)), input.info.durationSec)),
     // ISO 639-3 ("eng") for most languages.
-    language: languageCode(parsed.data.language_code),
+    language: languageCode(parsed.data.language_code) ?? config.language,
     engine: `elevenlabs:${model}`,
     gaps: [],
   };

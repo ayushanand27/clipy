@@ -14,16 +14,21 @@ export type LocalModelId = "english-fast" | "multilingual";
  *
  * `baseUrl` on the hosted providers is optional and only needed for a
  * regional endpoint, a proxy or a test server.
+ *
+ * `language` is the spoken language as an ISO 639-1 code (such as "en" or
+ * "ja"). Absent, every engine detects it; set, it is passed to the engine the
+ * way that engine's API takes it. The local "english-fast" model takes only "en".
  */
 export type TranscriptionConfig =
   | { kind: "none" }
-  | { kind: "local"; model: LocalModelId }
-  | { kind: "openai-compatible"; baseUrl: string; apiKey: string; model: string }
+  | { kind: "local"; model: LocalModelId; language?: string }
+  | { kind: "openai-compatible"; baseUrl: string; apiKey: string; model: string; language?: string }
   | {
       kind: "deepgram" | "assemblyai" | "elevenlabs" | "gemini";
       apiKey: string;
       model?: string;
       baseUrl?: string;
+      language?: string;
     };
 
 export interface TranscriptGap {
