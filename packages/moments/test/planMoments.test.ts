@@ -527,3 +527,100 @@ describe("a model answer cut off mid-way", () => {
     expect(describePlannerError(error)).toMatchObject({ kind: "provider_error", transient: true });
   });
 });
+
+describe("boundInteractions on random streams", () => {
+  // mulberry32: a small seeded PRNG, so every failing seed can be replayed.
+  function mulberry32(seed: number): () => number {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+  }
+
+  type Event = LocalMomentInput["interactions"][number];
+  const isControl = (e: Event) => (e.kind === "key_down" || e.kind === "key_up") && (e.key_code === 59 || e.key_code === 62);
+
+  // Pointer moves and scrolls, clicks and key presses as down/up pairs, a few
+  // Control holds and annotations, all with random gaps.
+  function randomStream(rnd: () => number): Event[] {
+    const events: Event[] = [];
+    const length = Math.floor(rnd() * 1500);
+    let t = 0;
+    while (events.length < length) {
+      t += Math.floor(rnd() * 80);
+      const r = rnd();
+      if (r < 0.55) events.push({ kind: "move", time_ms: t, x: Math.floor(rnd() * 1920), y: Math.floor(rnd() * 1080) });
+      else if (r < 0.7) events.push({ kind: "scroll", time_ms: t, x: 10, y: 10, delta_x: 0, delta_y: Math.floor(rnd() * 200) - 100 });
+      else if (r < 0.8) {
+        const button = Math.floor(rnd() * 3);
+        events.push({ kind: "down", time_ms: t, x: 5, y: 5, button }, { kind: "up", time_ms: t + 30, x: 5, y: 5, button });
+      } else if (r < 0.92) {
+        const key_code = Math.floor(rnd() * 50);
+        events.push({ kind: "key_down", time_ms: t, key_code }, { kind: "key_up", time_ms: t + 40, key_code });
+      } else if (r < 0.97) {
+        const key_code = rnd() < 0.5 ? 59 : 62;
+        events.push({ kind: "key_down", time_ms: t, key_code }, { kind: "key_up", time_ms: t + 200 + Math.floor(rnd() * 1500), key_code });
+      } else {
+        events.push({ kind: "annotation", time_ms: t, active: rnd() < 0.5 });
+      }
+    }
+    return events;
+  }
+
+  // 400 seeded streams against random limits; `where` names the seed for a failure message.
+  function seededCases() {
+    const cases: { events: Event[]; limit: number; bounded: Event[]; where: string }[] = [];
+    for (let seed = 1; seed <= 400; seed++) {
+      const rnd = mulberry32(seed);
+      const events = randomStream(rnd);
+      const limit = 1 + Math.floor(rnd() * 600);
+      cases.push({ events, limit, bounded: boundInteractions(events, limit), where: `seed ${seed}, ${events.length} events, limit ${limit}` });
+    }
+    return cases;
+  }
+
+  it("never returns more events than the limit", () => {
+    for (const { bounded, limit, where } of seededCases()) expect(bounded.length, where).toBeLessThanOrEqual(limit);
+  });
+
+  it("keeps the original order", () => {
+    for (const { events, bounded, where } of seededCases()) {
+      // Each kept event is a later element of the input than the one before.
+      const at = bounded.map((e) => events.indexOf(e));
+      expect(at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1])), where).toBe(true);
+    }
+  });
+
+  it("keeps every Control key event and annotation when they alone fit", () => {
+    for (const { events, bounded, limit, where } of seededCases()) {
+      const mustKeep = events.filter((e) => isControl(e) || e.kind === "annotation");
+      if (mustKeep.length > limit) continue;
+      const kept = new Set(bounded);
+      expect(mustKeep.every((e) => kept.has(e)), where).toBe(true);
+    }
+  });
+
+  it("returns input at or under the limit unchanged", () => {
+    for (const { events, bounded, limit, where } of seededCases()) {
+      if (events.length <= limit) expect(bounded, where).toBe(events);
+    }
+    // The random limits above are mostly below the stream length, so also try
+    // every seed with a limit that is never below it, including exactly equal.
+    for (let seed = 1; seed <= 400; seed++) {
+      const rnd = mulberry32(seed);
+      const events = randomStream(rnd);
+      const copy = [...events];
+      const limit = Math.max(1, seed % 4 === 0 ? events.length : events.length + 1 + Math.floor(rnd() * 600));
+      const where = `seed ${seed}, ${events.length} events, limit ${limit}`;
+      const bounded = boundInteractions(events, limit);
+      // The same array, holding the same events, and the input is not changed.
+      expect(bounded, where).toBe(events);
+      expect(events.length, where).toBe(copy.length);
+      expect(events.every((e, i) => e === copy[i]), where).toBe(true);
+    }
+  });
+});

@@ -87,19 +87,23 @@ interface EdgeEvent {
  * what the gesture rules see: every Control and annotation event, and every
  * non-modifier key press during a Control hold (it makes a chord) with its
  * release, are kept; other key presses and clicks are dropped only as whole
- * down/up pairs.
+ * down/up pairs. When those kept events alone pass the budget, whole chords
+ * (press and release) are thinned first, so every Control and annotation
+ * event stays whenever they alone fit.
  */
 function thinEdges<T>(events: readonly T[], edges: number[], budget: number): number[] {
   if (edges.length <= budget) return edges;
   const at = (i: number) => events[i] as EdgeEvent;
   const time = (i: number) => (typeof at(i).time_ms === "number" ? (at(i).time_ms as number) : 0);
   const ordered = [...edges].sort((a, b) => time(a) - time(b) || a - b);
-  const kept: number[] = [];
+  // Control and annotation events, always kept when they fit.
+  const pinned: number[] = [];
+  // Chords (a press during a Control hold, then its release) and the other
+  // down/up pairs, each kept or dropped whole.
+  const chords: number[][] = [];
   const units: number[][] = [];
   // Presses waiting for their release, oldest first, per key code or button:
-  // the index of the press's unit, or CHORD for a chord press, which is kept
-  // and whose release is kept with it.
-  const CHORD = -1;
+  // the index of the press's unit, or -(k + 1) for chord k.
   const openKeys = new Map<unknown, number[]>();
   const openButtons = new Map<unknown, number[]>();
   let held = 0;
@@ -107,14 +111,14 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
     const e = at(i);
     const code = e.key_code;
     if (e.kind === "annotation") {
-      kept.push(i);
+      pinned.push(i);
     } else if ((e.kind === "key_down" || e.kind === "key_up") && typeof code === "number" && CONTROL_KEYCODES.has(code)) {
-      kept.push(i);
+      pinned.push(i);
       held = e.kind === "key_down" ? held + 1 : 0;
     } else if (e.kind === "key_down" && held > 0 && typeof code === "number" && !isModifierKeycode(code)) {
-      kept.push(i);
+      chords.push([i]);
       if (!openKeys.has(code)) openKeys.set(code, []);
-      openKeys.get(code)!.push(CHORD);
+      openKeys.get(code)!.push(-chords.length);
     } else if (e.kind === "key_down" || e.kind === "down") {
       const open = e.kind === "key_down" ? openKeys : openButtons;
       const id = e.kind === "key_down" ? code : e.button;
@@ -127,21 +131,30 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
       const id = e.kind === "key_up" ? code : e.button;
       const pending = open.get(id);
       const unitIndex = pending?.shift();
-      if (unitIndex === CHORD) kept.push(i);
+      if (unitIndex !== undefined && unitIndex < 0) chords[-unitIndex - 1].push(i);
       else if (unitIndex !== undefined) units[unitIndex].push(i);
       else units.push([i]);
     }
   }
-  if (kept.length >= budget) return evenly(kept, budget);
-  const room = budget - kept.length;
+  const kept = [...pinned, ...chords.flat()];
+  if (kept.length >= budget) {
+    if (pinned.length > budget) return evenly(kept, budget);
+    return [...pinned, ...fitWhole(chords, budget - pinned.length)];
+  }
+  return [...kept, ...fitWhole(units, budget - kept.length)];
+}
+
+/** An even spread of whole groups whose events fit in `room`. */
+function fitWhole(groups: number[][], room: number): number[] {
   const size = (list: number[][]) => list.reduce((n, u) => n + u.length, 0);
-  let count = Math.min(units.length, room);
-  let chosen = evenly(units.map((_u, k) => k), count).map((k) => units[k]);
+  const pick = (count: number) => evenly(groups.map((_u, k) => k), count).map((k) => groups[k]);
+  let count = Math.min(groups.length, room);
+  let chosen = pick(count);
   while (size(chosen) > room && count > 0) {
     count = Math.max(0, count - Math.ceil((size(chosen) - room) / 2));
-    chosen = evenly(units.map((_u, k) => k), count).map((k) => units[k]);
+    chosen = pick(count);
   }
-  return [...kept, ...chosen.flat()];
+  return chosen.flat();
 }
 
 /**
