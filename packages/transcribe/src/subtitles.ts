@@ -28,11 +28,14 @@ interface Cue {
 
 /**
  * Segments with text, in time order, each ending no earlier than it starts.
- * A blank line ends a cue in both formats, so blank lines inside the text
- * are dropped.
+ * A segment whose start is not a finite number (NaN, Infinity) has no place
+ * on the timeline and is skipped; an end that is not finite reads as the
+ * start. Line breaks (\r\n, \r, \n) become \n, and a blank line ends a cue
+ * in both formats, so blank lines inside the text are dropped.
  */
 function cues(segments: TranscriptSegment[]): Cue[] {
   return segments
+    .filter((s) => Number.isFinite(s.startMs))
     .map((s) => ({
       startMs: wholeMs(s.startMs),
       endMs: wholeMs(s.endMs),
