@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import { Icon, InlineSelect, Notice, SectionTitle, SettingRow } from "../components/recorder/ui";
 import { LOCAL_PROJECT_URL } from "../lib/edition";
+import { useLanguageChoice } from "../lib/i18n";
 import { useDesktopT } from "../lib/messages";
 import { deviceName, isWindows } from "../lib/platform";
+import { formatBytes } from "../vendor/i18n/format";
 import {
   downloadLocalModel,
   getLocalSettings,
@@ -98,10 +100,6 @@ function keyUpdate(draft: string, replacing: boolean): KeyUpdate {
   const value = draft.trim();
   if (value) return { action: "set", value };
   return replacing ? { action: "clear" } : { action: "keep" };
-}
-
-function formatMegabytes(bytes: number): string {
-  return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
 const FIELD =
@@ -291,6 +289,7 @@ function ModelDownload({
   progress: LocalModelProgressDto | null;
   onDownload: () => void;
 }) {
+  const { locale } = useLanguageChoice();
   if (!status) return null;
   if (status.installed) {
     return (
@@ -305,13 +304,20 @@ function ModelDownload({
     const total = progress?.totalBytes || status.sizeBytes;
     const received = progress?.receivedBytes ?? 0;
     const ratio = total > 0 ? Math.min(1, received / total) : 0;
+    // Before the first bytes arrive, "0 byte of 100 MB" reads oddly: show the size alone.
+    const line =
+      progress?.stage === "verifying"
+        ? "Checking the download…"
+        : received > 0
+          ? `Downloading ${formatBytes(locale, received)} of ${formatBytes(locale, total)}`
+          : `Downloading ${formatBytes(locale, total)}…`;
     return (
       <div className="space-y-1.5" role="status">
         <div className="h-1.5 overflow-hidden rounded-full bg-row">
           <div className="h-full rounded-full bg-flash-500 transition-[width]" style={{ width: `${Math.round(ratio * 100)}%` }} />
         </div>
         <p className="text-[12px] text-ink-secondary">
-          {progress?.stage === "verifying" ? "Checking the download…" : `Downloading ${formatMegabytes(received)} of ${formatMegabytes(total)}`}
+          {line}
         </p>
       </div>
     );
@@ -319,7 +325,7 @@ function ModelDownload({
   return (
     <div className="flex items-center gap-2">
       <span className="min-w-0 flex-1 text-[13px] text-ink-secondary">
-        {progress?.stage === "failed" && progress.error ? progress.error : `Not downloaded yet (${formatMegabytes(status.sizeBytes)}).`}
+        {progress?.stage === "failed" && progress.error ? progress.error : `Not downloaded yet (${formatBytes(locale, status.sizeBytes)}).`}
       </span>
       <button type="button" className={SAVE_BUTTON} onClick={onDownload}>
         Download
