@@ -189,3 +189,28 @@ jobs:
       - name: Cargo check
         working-directory: desktop/src-tauri
         run: cargo check --locked
+
+      # Test binaries run from target\debug\deps, not beside the app, so the
+      # sherpa-onnx DLLs staged in sherpa-bin go on PATH for this step. The
+      # FFmpeg DLLs are already on PATH from the download step.
+      - name: Rust tests
+        working-directory: desktop/src-tauri
+        run: |
+          $env:PATH = "$((Resolve-Path sherpa-bin).Path);$env:PATH"
+          cargo test --locked --lib
+
+      # The same three crates the macOS job tests, one step each so a failing
+      # crate fails the job.
+      - name: Local crate tests (edition)
+        working-directory: desktop/src-tauri/crates/clipy-local-edition
+        run: cargo test --locked
+
+      - name: Local crate tests (moments)
+        working-directory: desktop/src-tauri/crates/clipy-local-moments
+        run: cargo test --locked
+
+      # Without its on-device engine, as on macOS: the engine's build script
+      # would download an unchecked archive.
+      - name: Local crate tests (stt)
+        working-directory: desktop/src-tauri/crates/clipy-local-stt
+        run: cargo test --locked --no-default-features
