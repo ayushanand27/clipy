@@ -79,6 +79,7 @@ of `packages/config/src/presets.ts`:
 | OpenAI | `https://api.openai.com/v1` | `gpt-4.1-mini` | required |
 | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | required |
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | required |
+| Mistral | `https://api.mistral.ai/v1` | `mistral-small-latest` | required |
 | Ollama | `http://127.0.0.1:11434/v1` | none, must be given | none |
 | LM Studio | `http://127.0.0.1:1234/v1` | none, must be given | none |
 | Custom | must be given | must be given | optional |

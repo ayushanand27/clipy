@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const MODEL_PRESETS = ["openrouter", "openai", "gemini", "groq", "ollama", "lmstudio", "custom"] as const;
+export const MODEL_PRESETS = ["openrouter", "openai", "gemini", "groq", "mistral", "ollama", "lmstudio", "custom"] as const;
 export type ModelPreset = (typeof MODEL_PRESETS)[number];
 
 export const LOCAL_TRANSCRIPTION_MODELS = ["english-fast", "multilingual"] as const;
@@ -24,7 +24,7 @@ export type StoredTranscriptionKind = (typeof TRANSCRIPTION_KINDS)[number];
 export interface StoredModel {
   /** Which provider. `custom` is any other OpenAI-compatible endpoint. */
   preset: ModelPreset;
-  /** Required for openrouter, openai, gemini and groq. */
+  /** Required for openrouter, openai, gemini, groq and mistral. */
   apiKey?: string;
   /** Defaults per preset; required for ollama, lmstudio and custom. */
   model?: string;
