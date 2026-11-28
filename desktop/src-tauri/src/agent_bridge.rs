@@ -2,16 +2,20 @@
 //! via `clipy record --source mac-screen` / `clipy session … `) trigger real
 //! screen recordings through the running Clipy app.
 //!
-//! Transport: a Unix domain socket (NOT localhost HTTP — a UDS is unreachable
-//! from browser pages, which removes the DNS-rebinding/CORS attack class
-//! entirely). Protocol: one JSON
+//! Transport: a Unix domain socket on macOS, a named pipe on Windows (NOT
+//! localhost HTTP — neither is reachable from browser pages, which removes the
+//! DNS-rebinding/CORS attack class entirely). Protocol: one JSON
 //! request line per connection, one JSON response line back, connection
-//! closes. Discovery: `agent-bridge.json` next to the socket in the app data
-//! dir, written atomically with 0600 permissions, containing
-//! `{socketPath, token, pid, appVersion, protocolVersion}`.
+//! closes; `wire.rs` holds it and both transports, so only the transport
+//! differs between the two. Discovery: `agent-bridge.json` in the edition's
+//! discovery folder, written atomically with 0600 permissions, containing
+//! `{socketPath, token, pid, appVersion, protocolVersion}`. On Windows
+//! `socketPath` is the pipe name.
 //!
 //! Security model (layered):
 //! - the socket + discovery file are 0600 — only the same user can connect;
+//!   on Windows the pipe's DACL allows only the current user, and remote
+//!   clients are refused;
 //! - a per-launch random bearer token must accompany every request (second
 //!   factor against fd-passing/inherited-handle surprises);
 //! - the FIRST agent-triggered start shows a blocking in-app consent dialog
@@ -48,15 +52,14 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 #[cfg(any(unix, windows))]
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-#[cfg(unix)]
-use tokio::net::UnixListener;
-#[cfg(windows)]
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::auth::AuthState;
 use crate::recording::RecordingController;
 use crate::types::{AudioOptionsDto, CaptureSourceDto, RecordingMode, RecordingPhase};
+
+mod wire;
+use wire::{err_json, ok_json};
 
 /// 2 (was 1): `start` accepts an optional `audio` object AND agent recordings
 /// now default the mic OFF. The request change alone is additive — an old CLI
@@ -269,19 +272,17 @@ fn agent_audio_options(req: Option<&BridgeAudioDto>) -> AudioOptionsDto {
     }
 }
 
+impl wire::Authenticated for BridgeRequest {
+    fn token(&self) -> &str {
+        &self.token
+    }
+}
+
 #[derive(Deserialize)]
 struct IncomingNote {
     #[serde(rename = "startMs")]
     start_ms: u64,
     text: String,
-}
-
-fn ok_json(value: serde_json::Value) -> String {
-    serde_json::json!({ "ok": true, "data": value }).to_string()
-}
-
-fn err_json(code: &str, message: &str) -> String {
-    serde_json::json!({ "ok": false, "error": { "code": code, "message": message } }).to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -372,10 +373,21 @@ async fn run(app: AppHandle) -> Result<()> {
         .context("resolve app data dir")?;
     std::fs::create_dir_all(&data_dir).context("create app data dir")?;
 
+    // The socket lives in the app data dir and is 0600, so only this user
+    // can connect.
     #[cfg(unix)]
-    let (address, listener) = bind_socket(&data_dir)?;
+    let (address, listener) = {
+        let socket_path = data_dir.join("agent-bridge.sock");
+        let listener = wire::bind_socket(&socket_path)?;
+        (socket_path.to_string_lossy().into_owned(), listener)
+    };
+    // A random pipe name per launch; only this user may open it.
     #[cfg(windows)]
-    let (address, listener) = bind_pipe()?;
+    let (address, listener) = {
+        let name = wire::pipe_name(EDITION, &random_token()[..16]);
+        let listener = wire::bind_pipe(&name)?;
+        (name, listener)
+    };
 
     let token = random_token();
     // The discovery file lives at a FIXED, bundle-id-independent path, the
@@ -405,85 +417,12 @@ async fn run(app: AppHandle) -> Result<()> {
     );
 
     #[cfg(unix)]
-    return serve_socket(app, token, listener).await;
+    return wire::serve_socket(listener, |stream| spawn_connection(&app, &token, stream)).await;
     #[cfg(windows)]
-    return serve_pipe(app, token, address, listener).await;
-}
-
-/// The socket lives in the app data dir and is 0600, so only this user can
-/// connect.
-#[cfg(unix)]
-fn bind_socket(data_dir: &Path) -> Result<(String, UnixListener)> {
-    let socket_path = data_dir.join("agent-bridge.sock");
-    // Stale socket from a crashed previous instance blocks bind — remove it.
-    // (If another live instance holds it, bind() below fails and we disable
-    // the bridge for this instance rather than fighting over the socket.)
-    let _ = std::fs::remove_file(&socket_path);
-    let listener = UnixListener::bind(&socket_path).context("bind agent-bridge.sock")?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
-            .context("chmod agent-bridge.sock")?;
-    }
-    Ok((socket_path.to_string_lossy().into_owned(), listener))
-}
-
-#[cfg(unix)]
-async fn serve_socket(app: AppHandle, token: String, listener: UnixListener) -> Result<()> {
-    loop {
-        let (stream, _addr) = match listener.accept().await {
-            Ok(pair) => pair,
-            Err(err) => {
-                tracing::warn!("agent bridge accept error: {err}");
-                continue;
-            }
-        };
-        spawn_connection(&app, &token, stream);
-    }
-}
-
-/// A random name per launch, so another program cannot guess it and create the
-/// pipe first; `first_pipe_instance` fails if one did anyway. Remote clients
-/// are refused. The default pipe security lets only this user, SYSTEM and
-/// administrators write, and every request still needs the token from the
-/// discovery file, which sits in this user's own `%APPDATA%`.
-#[cfg(windows)]
-fn bind_pipe() -> Result<(String, NamedPipeServer)> {
-    let name = pipe_name(EDITION, &random_token()[..16]);
-    let server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(&name)
-        .context("create agent bridge pipe")?;
-    Ok((name, server))
-}
-
-#[cfg(any(windows, test))]
-fn pipe_name(edition: &str, suffix: &str) -> String {
-    format!(r"\\.\pipe\clipy-agent-bridge-{edition}-{suffix}")
-}
-
-/// A named pipe serves one client per instance: hand the connected instance
-/// to its own task and open the next one before waiting again.
-#[cfg(windows)]
-async fn serve_pipe(
-    app: AppHandle,
-    token: String,
-    name: String,
-    mut server: NamedPipeServer,
-) -> Result<()> {
-    loop {
-        let connected = server.connect().await;
-        let next = ServerOptions::new()
-            .reject_remote_clients(true)
-            .create(&name)
-            .context("create the next agent bridge pipe instance")?;
-        let client = std::mem::replace(&mut server, next);
-        match connected {
-            Ok(()) => spawn_connection(&app, &token, client),
-            Err(err) => tracing::warn!("agent bridge pipe connect error: {err}"),
-        }
-    }
+    return wire::serve_pipe(&address, listener, |client| {
+        spawn_connection(&app, &token, client)
+    })
+    .await;
 }
 
 #[cfg(any(unix, windows))]
@@ -500,42 +439,31 @@ where
     });
 }
 
+/// The same for both transports: `wire::answer` reads the line and checks
+/// the per-launch token; only requests that pass reach [`route`].
 #[cfg(any(unix, windows))]
 async fn handle_connection<S>(app: AppHandle, token: String, stream: S) -> Result<()>
 where
     S: AsyncRead + AsyncWrite,
 {
-    let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half).take(64 * 1024); // request size cap
-    let mut line = String::new();
-    reader.read_line(&mut line).await.context("read request")?;
+    wire::answer(stream, &token, |req: BridgeRequest| route(&app, req)).await
+}
 
-    let response = match serde_json::from_str::<BridgeRequest>(line.trim()) {
-        Err(_) => err_json("bad_request", "request must be one JSON line"),
-        Ok(req) => {
-            // Constant-shape token check; per-launch random token.
-            if req.token != token {
-                err_json("unauthorized", "bad or missing bridge token")
-            } else if req.cmd == "status" {
-                // Read-only: must stay answerable while a stop/upload holds
-                // the command lock, or health polling would hang.
-                cmd_status(&app)
-            } else if req.cmd == "sources" {
-                // Also read-only — an agent enumerating windows must not block
-                // behind an in-flight stop/upload.
-                cmd_sources().await
-            } else {
-                // Serialize all MUTATING commands: no start/stop/mark races.
-                let _guard = COMMAND_LOCK.lock().await;
-                dispatch(&app, req).await
-            }
-        }
-    };
-
-    write_half.write_all(response.as_bytes()).await.ok();
-    write_half.write_all(b"\n").await.ok();
-    write_half.shutdown().await.ok();
-    Ok(())
+#[cfg(any(unix, windows))]
+async fn route(app: &AppHandle, req: BridgeRequest) -> String {
+    if req.cmd == "status" {
+        // Read-only: must stay answerable while a stop/upload holds
+        // the command lock, or health polling would hang.
+        cmd_status(app)
+    } else if req.cmd == "sources" {
+        // Also read-only — an agent enumerating windows must not block
+        // behind an in-flight stop/upload.
+        cmd_sources().await
+    } else {
+        // Serialize all MUTATING commands: no start/stop/mark races.
+        let _guard = COMMAND_LOCK.lock().await;
+        dispatch(app, req).await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1136,15 +1064,6 @@ mod tests {
             Path::new("/Users/me/Library/Application Support").join(expected)
         );
         assert_eq!(EDITION, if crate::edition::CLOUD { "cloud" } else { "local" });
-    }
-
-    #[test]
-    fn the_windows_pipe_name_is_per_edition_and_launch() {
-        assert_eq!(
-            pipe_name("cloud", "0123abcd"),
-            r"\\.\pipe\clipy-agent-bridge-cloud-0123abcd"
-        );
-        assert_ne!(pipe_name("cloud", "a"), pipe_name("local", "a"));
     }
 
     #[test]
