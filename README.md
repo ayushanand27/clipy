@@ -184,7 +184,8 @@ agent the [agent-readable version](https://clipy.online/video/f8lshuommnk5.arec)
 | --- | --- |
 | Desktop app for macOS and Windows | [clipy.online/download](https://clipy.online/download), or build it from this repository (below) |
 | Chrome extension | [Chrome Web Store](https://chromewebstore.google.com/detail/clipy-screen-recorder-for/kpoeghpnpjdaglohmnemgkljahinendl) |
-| iPhone, iPad and Android | [clipy.online/download](https://clipy.online/download) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=online.clipy.android) |
+| iPhone and iPad | [clipy.online/download](https://clipy.online/download) |
 | Command line (macOS, Windows, Linux) | `npm i -g @clipy/cli` |
 | In the browser, nothing to install | [clipy.online](https://clipy.online) |
 
