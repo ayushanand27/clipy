@@ -221,11 +221,13 @@ Everything in this repository runs on hardware you own. There is no server to
 stand up: recordings, transcripts, screenshots and the AREC stay in a folder
 on your machine, and your agent reads them from disk.
 
-The fastest way to run it is the CLI with `--local`:
+The fastest way to run it is the CLI with `--local`. You need Node.js 18.17
+or newer and `ffmpeg` on your `PATH` (`brew install ffmpeg`,
+`sudo apt install ffmpeg`, or set `CLIPY_FFMPEG` to its path).
 
 ```bash
 npm i -g @clipy/cli
-clipy models download english-fast          # on-device speech, one-time download
+clipy models download english-fast          # on-device speech, one-time download (about 104 MB)
 clipy speech install                        # the engine that runs it (about 35 MB)
 clipy record --local --mic --max 120        # press Enter or Ctrl-C to stop
 ```
@@ -234,8 +236,36 @@ Use `--mic` to include your microphone for spoken transcription. Omit it for
 a recording without microphone audio.
 
 The last line prints the path of `recording.arec`. Give that path to your
-agent. `clipy context import demo.mov --local` does the same for a video file,
-and `clipy local status` shows your settings.
+agent. The microphone is off unless you pass `--mic`: without it the take has
+no audio track and no spoken transcript. `clipy context import demo.mov --local`
+does the same for a video file, and `clipy local status` shows your settings
+and what is missing.
+
+Tested on Ubuntu 24.04 with Node 22 and ffmpeg 6.1 (in a container with no
+microphone), and on Windows 11 with Node 24 and FFmpeg 7.
+
+`clipy models download` asks whether to download the speech engine as well.
+Answer `Y`, or answer `n` and run `clipy speech install`. Run the commands one
+at a time: a pasted line counts as the answer, and during `clipy record` it
+counts as Enter and stops the take.
+
+If a step fails:
+
+- `ffmpeg was not found`: install ffmpeg, or set `CLIPY_FFMPEG`.
+- Linux, `no X display to record: DISPLAY is unset`: run it in an X11
+  session, or add `--virtual-display` to record a private display (servers,
+  containers, CI). That needs Xvfb (`sudo apt install xvfb`).
+- Linux, `--mic` fails with `Error opening input file default`: no
+  PulseAudio or PipeWire server is running, so there is no microphone to
+  record. Start one, or import a file you recorded elsewhere.
+- The AREC says "The recording has no audio track": the take was recorded
+  without `--mic`.
+- Windows, `Option thread_queue_size ... cannot be applied to input url
+  desktop`: FFmpeg 9 rejects an option the CLI passes. Use FFmpeg 7 and point
+  Clipy at it, for example in PowerShell
+  `$env:CLIPY_FFMPEG = "C:\ffmpeg\bin\ffmpeg.exe"`, or in Command Prompt
+  (cmd) `set CLIPY_FFMPEG=C:\ffmpeg\bin\ffmpeg.exe`. Either lasts until you
+  close that window.
 
 To let a model pick spoken moments too ("this button", "it breaks here"), point
 Clipy at a model you run yourself:
