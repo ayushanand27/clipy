@@ -352,6 +352,8 @@ jobs:
   # a pile of build breaks. Recording returns "not supported on Linux yet".
   desktop-linux:
     name: Clipy Local (Linux compile)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -409,6 +411,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm tauri:icon
       - run: pnpm run build
+      - name: Window tests
+        run: pnpm test
 
       - name: Cargo check
         working-directory: desktop/src-tauri
