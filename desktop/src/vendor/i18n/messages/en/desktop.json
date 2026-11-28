@@ -133,11 +133,14 @@
       "loading": "Loading settings…",
       "save": "Save",
       "saving": "Saving…",
+      "saveMomentsLabel": "Save moment selection",
+      "saveTranscriptionLabel": "Save transcription",
       "privacyWindows": "With no model provider and a downloaded transcription model, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
       "privacyMac": "With no model provider and Apple Speech, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
       "key": {
         "saved": "{label} saved",
         "replace": "Replace",
+        "replaceLabel": "Replace {label}",
         "optional": "{label} (optional)",
         "keepSaved": "Keep the saved key",
         "removeHint": "Leave empty and save to remove it."
@@ -175,6 +178,7 @@
         "checking": "Checking the download…",
         "progress": "Downloading {received} of {total}",
         "starting": "Downloading {total}…",
+        "progressLabel": "Model download",
         "notDownloaded": "Not downloaded yet ({size}).",
         "button": "Download"
       },

@@ -148,7 +148,7 @@ function KeyField({
           <Icon name="check" size={14} className="shrink-0 text-status-ok" />
           {t("local.settings.key.saved", { label })}
         </span>
-        <button type="button" className={SMALL_BUTTON} onClick={() => onReplace(true)}>
+        <button type="button" className={SMALL_BUTTON} aria-label={t("local.settings.key.replaceLabel", { label })} onClick={() => onReplace(true)}>
           {t("local.settings.key.replace")}
         </button>
       </div>
@@ -178,6 +178,34 @@ function KeyField({
   );
 }
 
+type SaveMessage = { tone: "ok" | "error"; text: string } | null;
+
+/**
+ * The Save button and what the last save said. The status region is always
+ * there, so a screen reader announces "Saved…" when it appears (a live region
+ * added together with its text is often not read). An error is an alert.
+ */
+function SaveRow({ message, saving, disabled, label, onSave }: { message: SaveMessage; saving: boolean; disabled?: boolean; label: string; onSave: () => void }) {
+  const t = useDesktopT();
+  const text = "min-w-0 flex-1 text-[12px] leading-snug";
+  return (
+    <div className="flex items-center justify-end gap-3">
+      <span role="status" className={message?.tone === "ok" ? `${text} text-status-ok` : "sr-only"}>
+        {message?.tone === "ok" ? message.text : ""}
+      </span>
+      {message?.tone === "error" && (
+        <span role="alert" className={`${text} text-status-error`}>
+          {message.text}
+        </span>
+      )}
+      {/* Two Save buttons share this screen, so each names what it saves. */}
+      <button type="button" className={SAVE_BUTTON} aria-label={saving ? undefined : label} disabled={saving || disabled} onClick={onSave}>
+        {saving ? t("local.settings.saving") : t("local.settings.save")}
+      </button>
+    </div>
+  );
+}
+
 function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDto; onSaved: (next: LocalSettingsDto) => void }) {
   const t = useDesktopT();
   const stored = settings.model;
@@ -187,7 +215,7 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
   const [keyDraft, setKeyDraft] = useState("");
   const [replacingKey, setReplacingKey] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<SaveMessage>(null);
   const info = PROVIDERS.find((p) => p.value === preset) ?? PROVIDERS[0];
   // A stored key belongs to the stored provider; a newly picked one starts empty.
   const hasKey = stored.hasApiKey && preset === stored.preset;
@@ -294,16 +322,7 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
             className={FIELD}
           />
         )}
-        <div className="flex items-center justify-end gap-3">
-          {message && (
-            <span role={message.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 text-[12px] leading-snug ${message.tone === "error" ? "text-status-error" : "text-status-ok"}`}>
-              {message.text}
-            </span>
-          )}
-          <button type="button" className={SAVE_BUTTON} disabled={saving} onClick={() => void save()}>
-            {saving ? t("local.settings.saving") : t("local.settings.save")}
-          </button>
-        </div>
+        <SaveRow message={message} saving={saving} label={t("local.settings.saveMomentsLabel")} onSave={() => void save()} />
       </div>
     </SettingRow>
   );
@@ -343,7 +362,14 @@ function ModelDownload({
           : t("local.settings.download.starting", { total: formatBytes(locale, total) });
     return (
       <div className="space-y-1.5" role="status">
-        <div className="h-1.5 overflow-hidden rounded-full bg-row">
+        <div
+          role="progressbar"
+          aria-label={t("local.settings.download.progressLabel")}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(ratio * 100)}
+          className="h-1.5 overflow-hidden rounded-full bg-row"
+        >
           <div className="h-full rounded-full bg-flash-500 transition-[width]" style={{ width: `${Math.round(ratio * 100)}%` }} />
         </div>
         <p className="text-[12px] text-ink-secondary">
@@ -374,7 +400,7 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
   const [keyDraft, setKeyDraft] = useState("");
   const [replacingKey, setReplacingKey] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<SaveMessage>(null);
   const [models, setModels] = useState<LocalModelStatusDto[]>([]);
   const [progress, setProgress] = useState<LocalModelProgressDto | null>(null);
   const option = TRANSCRIPTION_OPTIONS.find((o) => o.value === choice) ?? TRANSCRIPTION_OPTIONS[0];
@@ -502,16 +528,7 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
             className={FIELD}
           />
         )}
-        <div className="flex items-center justify-end gap-3">
-          {message && (
-            <span role={message.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 text-[12px] leading-snug ${message.tone === "error" ? "text-status-error" : "text-status-ok"}`}>
-              {message.text}
-            </span>
-          )}
-          <button type="button" className={SAVE_BUTTON} disabled={saving || !dirty} onClick={() => void save()}>
-            {saving ? t("local.settings.saving") : t("local.settings.save")}
-          </button>
-        </div>
+        <SaveRow message={message} saving={saving} disabled={!dirty} label={t("local.settings.saveTranscriptionLabel")} onSave={() => void save()} />
       </div>
     </SettingRow>
   );
@@ -519,7 +536,12 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
 
 function LinkRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="flex w-full items-center gap-3 border-b border-subtle px-5 py-3 text-left hover:bg-row">
+    // An inset ring: the scroll area clips a focus outline drawn outside a full-width row.
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-3 border-b border-subtle px-5 py-3 text-left outline-none hover:bg-row focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-flash-500/60"
+    >
       <span className="min-w-0 flex-1">
         <span className="block text-[15px] font-semibold text-ink-text">{label}</span>
         <span className="block text-[12px] text-ink-secondary">{hint}</span>
@@ -559,7 +581,9 @@ export function LocalPreferences({ version, onWhatsNew }: { version: string | nu
           <TranscriptionSection settings={settings} onSaved={setSettings} />
         </>
       ) : (
-        <p className="px-5 py-3 text-[12px] text-ink-secondary">{loadError ?? t("local.settings.loading")}</p>
+        <p role={loadError ? "alert" : "status"} className="px-5 py-3 text-[12px] text-ink-secondary">
+          {loadError ?? t("local.settings.loading")}
+        </p>
       )}
       <div className="px-5 pt-3">
         <Notice tone="info">
