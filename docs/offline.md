@@ -105,12 +105,21 @@ has `kind` and, for `local`, `model` (`english-fast` or `multilingual`).
 default when there is no file. An unknown key inside `model` or
 `transcription` is an error, so a typo does not go unnoticed.
 
-Env vars override the file, which is handy for a one-off run:
+Env vars override the file, which is handy for a one-off run. They last
+until you close the terminal. On macOS or Linux (bash or zsh):
 
 ```bash
 export CLIPY_MODEL_PROVIDER=ollama
 export CLIPY_MODEL=llama3.2
 export CLIPY_TRANSCRIBE=local
+```
+
+On Windows, in PowerShell:
+
+```powershell
+$env:CLIPY_MODEL_PROVIDER = "ollama"
+$env:CLIPY_MODEL = "llama3.2"
+$env:CLIPY_TRANSCRIBE = "local"
 ```
 
 `baseUrl` (or `CLIPY_MODEL_BASE_URL`) moves a preset to another address,
@@ -121,18 +130,31 @@ transcript goes to that machine.
 ## 4. Check that nothing leaves the machine
 
 1. **Look at the settings that are in effect.** Env vars override the file,
-   so check for any you forgot:
+   so check for any you forgot. On macOS or Linux:
 
    ```bash
    env | grep '^CLIPY_'
    ```
 
+   On Windows, in PowerShell:
+
+   ```powershell
+   Get-ChildItem Env:CLIPY_*
+   ```
+
    With the CLI, `clipy local status` shows your settings. From a clone of
    this repository you can print exactly what the code resolves (after
-   `pnpm install --frozen-lockfile && pnpm build`):
+   `pnpm install --frozen-lockfile` and then `pnpm build`). On macOS or
+   Linux:
 
    ```bash
    node --input-type=module -e 'import { loadConfig } from "./packages/config/dist/index.js"; console.log(loadConfig())'
+   ```
+
+   On Windows, in PowerShell:
+
+   ```powershell
+   node --input-type=module -e "import { loadConfig } from './packages/config/dist/index.js'; console.log(loadConfig())"
    ```
 
    For the Ollama file above it prints `model: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.2' }`,
