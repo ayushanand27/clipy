@@ -106,14 +106,18 @@ video plays and the spoken audio is present.
 ## Test it
 
 Not every step runs on every OS. From `desktop/`, after
-`pnpm install --frozen-lockfile`:
+`pnpm install --frozen-lockfile`. In the table, "CI runs it" means the CI
+workflow runs that step on that OS. "Works locally" means CI does not run it
+there, but it has been run by hand on that OS and passes. "Not run in CI"
+means neither: CI skips it and it has not been checked by hand. CI runs
+nothing from `desktop/` on Linux.
 
 | Step | macOS | Linux | Windows |
 |---|---|---|---|
-| `pnpm exec tsc --noEmit` | Yes | Yes | Yes |
-| `node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs` | Yes | Yes (the Apple Speech test is skipped) | Not run in CI |
-| The three crates (below) | Yes | Yes | Not run in CI |
-| `bash scripts/test-rust.sh --locked --lib` (the app's Rust tests) | Yes | Not run in CI (needs FFmpeg 7 shared libraries) | Not run in CI: a compile check only (below) |
+| `pnpm exec tsc --noEmit` | CI runs it | Works locally | CI runs it (in `pnpm run build`) |
+| `node --test scripts/desktop-packaging.test.mjs scripts/speech-permissions.test.mjs` | CI runs it | Works locally (the Apple Speech test is skipped) | Not run in CI |
+| The three crates (below) | CI runs it | Works locally | Not run in CI |
+| `bash scripts/test-rust.sh --locked --lib` (the app's Rust tests) | CI runs it | Not run in CI (needs FFmpeg 7 shared libraries) | Not run in CI: CI only compiles the app (below) |
 
 The crates in `src-tauri/crates/` are their own workspaces and need nothing
 beyond Rust. Run them as CI does:
