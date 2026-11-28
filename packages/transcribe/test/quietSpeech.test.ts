@@ -4,7 +4,6 @@
  * for having no speech is reported as a gap. Also: a file with no audio track
  * is a gap, not an error, and file names with a colon are read as files.
  */
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { extractAudio, ffmpegInput, readWavInfo, silenceThresholds } from "../src/audio.js";
@@ -13,11 +12,7 @@ import { trimPieceToSpeech } from "../src/local.js";
 import { audioInputFor, piecesWithoutSpeech, type AudioInput } from "../src/providers/common.js";
 import { planChunks } from "../src/chunking.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
-import { fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
-
-function ff(args: string[]) {
-  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args]);
-}
+import { fakeServer, ff, formData, hasFfmpeg, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
 
 let server: FakeServer | null = null;
 afterEach(async () => {
@@ -40,7 +35,7 @@ describe("silenceThresholds", () => {
   });
 });
 
-describe("quiet speech", () => {
+describe.runIf(hasFfmpeg)("quiet speech", () => {
   it("sends every piece holding quiet speech and reports the silent piece as a gap", async () => {
     const dir = tempDir();
     const wav = join(dir, "quiet.wav");
@@ -79,7 +74,7 @@ describe("quiet speech", () => {
   });
 });
 
-describe("a file with no audio track", () => {
+describe.runIf(hasFfmpeg)("a file with no audio track", () => {
   it("is one gap over the file for every kind, not an error", async () => {
     const dir = tempDir();
     const video = join(dir, "video-only.mp4");
@@ -102,7 +97,7 @@ describe("a file with no audio track", () => {
   });
 });
 
-describe("file names with a colon", () => {
+describe.runIf(hasFfmpeg)("file names with a colon", () => {
   it("are read as local files, not as an ffmpeg protocol", async () => {
     const dir = tempDir();
     const prev = process.cwd();
@@ -133,7 +128,7 @@ describe("trimPieceToSpeech", () => {
 });
 
 describe("pieces of background noise", () => {
-  it("are not sent to engines that invent words in noise, in a recording at a normal level", async () => {
+  it.runIf(hasFfmpeg)("are not sent to engines that invent words in noise, in a recording at a normal level", async () => {
     const dir = tempDir();
     const wav = join(dir, "noise.wav");
     // A tone at a normal level for 8 s, 10 s of fan-like noise near -42 dB, the tone again for 7 s.
