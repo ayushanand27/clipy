@@ -5,7 +5,9 @@ import { Icon, InlineSelect, Notice, SectionTitle, SettingRow } from "../compone
 import { LOCAL_PROJECT_URL } from "../lib/edition";
 import { useDesktopT } from "../lib/messages";
 import { deviceName, isWindows } from "../lib/platform";
+import { downloadCanCancel, downloadRunning, progressAfterEvent, progressAfterRejection } from "./modelDownload";
 import {
+  cancelLocalModelDownload,
   downloadLocalModel,
   getLocalSettings,
   localModelStatus,
@@ -285,11 +287,19 @@ function ModelProviderSection({ settings, onSaved }: { settings: LocalSettingsDt
 function ModelDownload({
   status,
   progress,
+  cancelling,
   onDownload,
+  onCancel,
+  downloadButtonRef,
 }: {
   status: LocalModelStatusDto | undefined;
   progress: LocalModelProgressDto | null;
+  /** Cancel was pressed for this model; the row waits for the download to stop. */
+  cancelling: boolean;
   onDownload: () => void;
+  onCancel: () => void;
+  /** Set on the Download button, so focus can move to it after a cancel. */
+  downloadButtonRef: (button: HTMLButtonElement | null) => void;
 }) {
   if (!status) return null;
   if (status.installed) {
@@ -300,19 +310,32 @@ function ModelDownload({
       </p>
     );
   }
-  const running = status.downloading || progress?.stage === "downloading" || progress?.stage === "verifying";
-  if (running) {
+  if (downloadRunning(status, progress)) {
     const total = progress?.totalBytes || status.sizeBytes;
     const received = progress?.receivedBytes ?? 0;
     const ratio = total > 0 ? Math.min(1, received / total) : 0;
     return (
-      <div className="space-y-1.5" role="status">
+      <div className="space-y-1.5">
         <div className="h-1.5 overflow-hidden rounded-full bg-row">
           <div className="h-full rounded-full bg-flash-500 transition-[width]" style={{ width: `${Math.round(ratio * 100)}%` }} />
         </div>
-        <p className="text-[12px] text-ink-secondary">
-          {progress?.stage === "verifying" ? "Checking the download…" : `Downloading ${formatMegabytes(received)} of ${formatMegabytes(total)}`}
-        </p>
+        <div className="flex items-center gap-2">
+          {/* The live region is the line alone, so the button is not read out with each update. */}
+          <p className="min-w-0 flex-1 text-[12px] text-ink-secondary" role="status">
+            {progress?.stage === "verifying" ? "Checking the download…" : `Downloading ${formatMegabytes(received)} of ${formatMegabytes(total)}`}
+          </p>
+          {downloadCanCancel(status, progress) && (
+            <button
+              type="button"
+              className={SMALL_BUTTON}
+              aria-label={cancelling ? "Cancelling the download" : "Cancel the download"}
+              disabled={cancelling}
+              onClick={onCancel}
+            >
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -321,7 +344,7 @@ function ModelDownload({
       <span className="min-w-0 flex-1 text-[13px] text-ink-secondary">
         {progress?.stage === "failed" && progress.error ? progress.error : `Not downloaded yet (${formatMegabytes(status.sizeBytes)}).`}
       </span>
-      <button type="button" className={SAVE_BUTTON} onClick={onDownload}>
+      <button type="button" ref={downloadButtonRef} className={SAVE_BUTTON} onClick={onDownload}>
         Download
       </button>
     </div>
@@ -338,6 +361,22 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [models, setModels] = useState<LocalModelStatusDto[]>([]);
   const [progress, setProgress] = useState<LocalModelProgressDto | null>(null);
+  // The model whose Cancel was pressed, until the next download starts: the
+  // failure the cancel causes resets the row instead of showing as an error.
+  // State for the screen, a ref for the event listener and the download call.
+  const [cancelled, setCancelled] = useState<LocalModelId | null>(null);
+  const cancelledRef = useRef<LocalModelId | null>(null);
+  // Counts download calls, so a late answer from an earlier one is ignored.
+  const attempt = useRef(0);
+  // The Cancel button goes away with the download; its focus moves to the
+  // Download button that replaces it, once.
+  const focusDownload = useRef(false);
+  const downloadButtonRef = useCallback((button: HTMLButtonElement | null) => {
+    if (button && focusDownload.current) {
+      focusDownload.current = false;
+      button.focus();
+    }
+  }, []);
   const option = TRANSCRIPTION_OPTIONS.find((o) => o.value === choice) ?? TRANSCRIPTION_OPTIONS[0];
   const { kind, localModel } = splitChoice(choice);
   const keyed = option.provider !== "";
@@ -355,7 +394,9 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
     let disposed = false;
     let off: (() => void) | undefined;
     onLocalModelProgress((next) => {
-      setProgress(next);
+      setProgress(progressAfterEvent(next, cancelledRef.current));
+      // Finished before the cancel took effect: there is no Download button to move to.
+      if (next.stage === "installed") focusDownload.current = false;
       if (next.stage === "installed" || next.stage === "failed") refreshModels();
     })
       .then((fn) => {
@@ -400,15 +441,35 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
     }
   };
 
+  const markCancelled = (id: LocalModelId | null) => {
+    cancelledRef.current = id;
+    setCancelled(id);
+  };
+
   const download = (id: LocalModelId) => {
+    const mine = ++attempt.current;
+    markCancelled(null);
+    focusDownload.current = false;
     setMessage(null);
     setProgress({ model: id, stage: "downloading", receivedBytes: 0, totalBytes: models.find((m) => m.id === id)?.sizeBytes ?? 0, error: null });
     downloadLocalModel(id)
       .then(refreshModels)
       .catch((err) => {
-        setProgress({ model: id, stage: "failed", receivedBytes: 0, totalBytes: 0, error: String(err) });
+        if (attempt.current === mine) setProgress(progressAfterRejection(id, String(err), cancelledRef.current));
         refreshModels();
       });
+  };
+
+  const cancel = (id: LocalModelId) => {
+    markCancelled(id);
+    focusDownload.current = true;
+    cancelLocalModelDownload(id).catch(() => {
+      // Nothing was cancelled: a failure that follows is a real one.
+      if (cancelledRef.current === id) {
+        markCancelled(null);
+        focusDownload.current = false;
+      }
+    });
   };
 
   if (!isWindows) {
@@ -439,7 +500,10 @@ function TranscriptionSection({ settings, onSaved }: { settings: LocalSettingsDt
           <ModelDownload
             status={models.find((m) => m.id === localModel)}
             progress={progress?.model === localModel ? progress : null}
+            cancelling={cancelled === localModel}
             onDownload={() => download(localModel)}
+            onCancel={() => cancel(localModel)}
+            downloadButtonRef={downloadButtonRef}
           />
         )}
         {keyed && (
