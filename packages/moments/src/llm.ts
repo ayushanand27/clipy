@@ -42,6 +42,8 @@ interface ProviderScope {
   provider: ModelProvider | null;
   /** Model answers `chatJSON` returned in this scope. */
   answers: number;
+  /** Set once the provider answered `response_format: json_object` with a 400 (see chatJSON). */
+  noResponseFormat?: boolean;
 }
 
 const providerScope = new AsyncLocalStorage<ProviderScope>();
@@ -132,23 +134,34 @@ export async function chatJSON<T = unknown>(opts: ChatOptions): Promise<{ parsed
     // Rules only. The planner's schema accepts an empty list.
     return { parsed: { moments: [] } as T, raw: { text: "" } };
   }
-  const res = await fetch(`${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-    method: "POST",
-    redirect: "error",
-    signal: opts.signal,
-    headers: {
-      "Content-Type": "application/json",
-      ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
-      ...provider.headers,
-    },
-    body: JSON.stringify({
-      model: provider.model,
-      messages: opts.messages,
-      temperature: opts.temperature,
-      max_tokens: opts.maxTokens,
-      response_format: { type: "json_object" },
-    }),
-  });
+  const request = (responseFormat: boolean) =>
+    fetch(`${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+      method: "POST",
+      redirect: "error",
+      signal: opts.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
+        ...provider.headers,
+      },
+      body: JSON.stringify({
+        model: provider.model,
+        messages: opts.messages,
+        temperature: opts.temperature,
+        max_tokens: opts.maxTokens,
+        ...(responseFormat ? { response_format: { type: "json_object" } } : {}),
+      }),
+    });
+  let res = await request(!scope.noResponseFormat);
+  if (res.status === 400 && !scope.noResponseFormat) {
+    // Some OpenAI-compatible servers (LM Studio among them) accept only
+    // `json_schema` or `text` and answer `json_object` with a 400. Ask once
+    // more without response_format (the prompt already asks for JSON only),
+    // and leave it out for the rest of this call.
+    await res.body?.cancel().catch(() => undefined);
+    scope.noResponseFormat = true;
+    res = await request(false);
+  }
   if (!res.ok) {
     // The body can echo the transcript, so it is not included in the message.
     throw new LLMError({

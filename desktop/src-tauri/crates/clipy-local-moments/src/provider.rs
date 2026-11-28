@@ -365,13 +365,14 @@ fn user_content(input: &Input, cursor_context: &Json) -> String {
         .to_json_string()
 }
 
-fn request_body(model: &str, content: &str) -> String {
+/// The request; without `response_format` once the provider refused it (see `spoken_cues`).
+fn request_body(model: &str, content: &str, response_format: bool) -> String {
     let message = |role: &str, text: &str| {
         Json::obj()
             .with("role", Json::Str(role.into()))
             .with("content", Json::Str(text.into()))
     };
-    Json::obj()
+    let body = Json::obj()
         .with("model", Json::Str(model.into()))
         .with(
             "messages",
@@ -381,12 +382,16 @@ fn request_body(model: &str, content: &str) -> String {
             ]),
         )
         .with("temperature", Json::Num(0.0))
-        .with("max_tokens", Json::Num(4096.0))
-        .with(
+        .with("max_tokens", Json::Num(4096.0));
+    let body = if response_format {
+        body.with(
             "response_format",
             Json::obj().with("type", Json::Str("json_object".into())),
         )
-        .to_json_string()
+    } else {
+        body
+    };
+    body.to_json_string()
 }
 
 fn headers(config: &ProviderConfig) -> Result<HeaderMap, PlannerError> {
@@ -423,18 +428,27 @@ async fn spoken_cues(
     }
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let headers = headers(config)?;
-    let body = request_body(&config.model, content);
+    let body = request_body(&config.model, content, true);
+    let plain_body = request_body(&config.model, content, false);
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| PlannerError::InvalidConfig("could not start an HTTP client".into()))?;
+    let mut response_format = true;
     let mut attempt = 1;
     loop {
-        let result = match one_attempt(&client, &url, &headers, &body, config.attempt_timeout).await
-        {
-            Ok(value) => parse_spoken_cues(&value, duration_ms),
-            Err(e) => Err(e),
-        };
+        let sent = if response_format { &body } else { &plain_body };
+        let mut answer = one_attempt(&client, &url, &headers, sent, config.attempt_timeout).await;
+        if response_format && matches!(answer, Err(PlannerError::Http { status: 400, .. })) {
+            // Some OpenAI-compatible servers (LM Studio among them) accept only
+            // `json_schema` or `text` and answer `json_object` with a 400. Ask
+            // once more without response_format (the prompt already asks for
+            // JSON only), and leave it out for the rest of this call.
+            response_format = false;
+            answer =
+                one_attempt(&client, &url, &headers, &plain_body, config.attempt_timeout).await;
+        }
+        let result = answer.and_then(|value| parse_spoken_cues(&value, duration_ms));
         match result {
             Ok(cues) => return Ok(cues),
             Err(error) => {

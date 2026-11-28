@@ -152,7 +152,9 @@ async fn does_not_retry_configuration_errors() {
             "{status}"
         );
         assert!(!error.is_transient());
-        assert_eq!(server.requests().len(), 1, "{status}");
+        // A 400 is asked once more without response_format, then not retried.
+        let requests = if status == 400 { 2 } else { 1 };
+        assert_eq!(server.requests().len(), requests, "{status}");
         assert_eq!(error.describe()["kind"], "provider_error");
     }
 }
@@ -203,6 +205,100 @@ async fn retries_invalid_output_then_reports_it() {
         .await
         .unwrap_err();
     assert_eq!(error, PlannerError::EmptyCompletion { status: 200 });
+}
+
+/// Some OpenAI-compatible servers (LM Studio among them, per its bug
+/// tracker) accept only `json_schema` or `text` as response_format and answer
+/// `json_object` with a 400.
+fn asks_for_json_object(body: &str) -> bool {
+    let body: Value = serde_json::from_str(body).unwrap();
+    body["response_format"]["type"] == "json_object"
+}
+
+#[tokio::test]
+async fn asks_again_without_response_format_after_a_400() {
+    let server = serve(|n| match n {
+        0 => Reply::json(400, r#"{"error":"rejected"}"#),
+        _ => Reply::completion(GOOD),
+    })
+    .await;
+    let plan = plan_with_provider(&input(), &config(&server.base_url))
+        .await
+        .unwrap();
+    assert_eq!(plan.planner, Planner::RulesAndModel);
+    assert_eq!(plan.moments.len(), 1);
+    let seen = server.requests();
+    assert_eq!(seen.len(), 2);
+    assert!(asks_for_json_object(&seen[0].body));
+    let mut first: Value = serde_json::from_str(&seen[0].body).unwrap();
+    let second: Value = serde_json::from_str(&seen[1].body).unwrap();
+    assert!(second.get("response_format").is_none(), "{second}");
+    // Otherwise the same request.
+    first.as_object_mut().unwrap().remove("response_format");
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn leaves_response_format_out_for_the_rest_of_the_call() {
+    // The first plain answer is unparseable, so the planner retries; the retry goes without it.
+    let server = serve(|n| match n {
+        0 => Reply::json(400, "{}"),
+        1 => Reply::completion("not json"),
+        _ => Reply::completion(GOOD),
+    })
+    .await;
+    plan_with_provider(&input(), &config(&server.base_url))
+        .await
+        .unwrap();
+    let asked: Vec<bool> = server
+        .requests()
+        .iter()
+        .map(|s| asks_for_json_object(&s.body))
+        .collect();
+    assert_eq!(asked, vec![true, false, false]);
+
+    // The next call starts over with json_object.
+    let server = serve(|n| match n {
+        0 => Reply::json(400, "{}"),
+        _ => Reply::completion(GOOD),
+    })
+    .await;
+    let config = config(&server.base_url);
+    plan_with_provider(&input(), &config).await.unwrap();
+    let asked: Vec<bool> = server
+        .requests()
+        .iter()
+        .map(|s| asks_for_json_object(&s.body))
+        .collect();
+    assert_eq!(asked, vec![true, false]);
+}
+
+#[tokio::test]
+async fn reports_the_400_when_the_plain_request_is_refused_too() {
+    let server = serve(|_| Reply::json(400, "{}")).await;
+    let error = plan_with_provider(&input(), &config(&server.base_url))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        PlannerError::Http {
+            status: 400,
+            transient: false
+        }
+    );
+    assert_safe(&error);
+    let asked: Vec<bool> = server
+        .requests()
+        .iter()
+        .map(|s| asks_for_json_object(&s.body))
+        .collect();
+    assert_eq!(asked, vec![true, false]);
+
+    let server = serve(|_| Reply::json(401, "{}")).await;
+    plan_with_provider(&input(), &config(&server.base_url))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
