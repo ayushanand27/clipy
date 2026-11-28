@@ -64,6 +64,12 @@ export interface RequestTiming {
   answerWaitMs?: number;
   /** Cap on the wait before retrying a 429 or 503 (default RETRY_AFTER_CAP_MS). */
   retryAfterCapMs?: number;
+  /**
+   * Called after each upload slice is handed to the connection, with the
+   * bytes sent so far and the body's total. Rises to `total`; not called for
+   * a request without a body.
+   */
+  onUpload?: (sentBytes: number, totalBytes: number) => void;
 }
 
 /**
@@ -173,7 +179,8 @@ async function sendOnce(provider: string, url: string, init: RequestInit, signal
           }
           bump();
           controller.enqueue(body.bytes.subarray(offset, offset + UPLOAD_SLICE));
-          offset += UPLOAD_SLICE;
+          offset = Math.min(offset + UPLOAD_SLICE, body.bytes.byteLength);
+          timing.onUpload?.(offset, body.bytes.byteLength);
         },
       });
       finalInit = { ...finalInit, headers, body: stream, duplex: "half" };

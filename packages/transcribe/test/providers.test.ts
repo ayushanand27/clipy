@@ -902,3 +902,81 @@ describe("language codes", () => {
     }
   });
 });
+
+describe("upload progress", () => {
+  /** Strictly increasing, inside (0, max]. */
+  function expectRising(values: number[], max: number) {
+    expect(values.length).toBeGreaterThanOrEqual(4);
+    for (const [i, v] of values.entries()) {
+      expect(v).toBeGreaterThan(i === 0 ? 0 : values[i - 1]);
+      expect(v).toBeLessThanOrEqual(max);
+    }
+  }
+
+  it("reports the bytes handed to the connection, slice by slice", async () => {
+    server = await fakeServer((req, res) => json(res, { bytes: req.body.length }));
+    const body = new Uint8Array(5 * 64 * 1024 + 100).fill(7);
+    const seen: Array<[number, number]> = [];
+    const r = await requestJson(
+      "deepgram",
+      `${server.url}/x`,
+      { method: "POST", headers: { "content-type": "application/octet-stream" }, body },
+      undefined,
+      undefined,
+      { onUpload: (sent, total) => seen.push([sent, total]) },
+    );
+    expect(r).toEqual({ bytes: body.length });
+    expect(seen).toHaveLength(6);
+    expectRising(
+      seen.map(([sent]) => sent),
+      body.length,
+    );
+    expect(seen.at(-1)).toEqual([body.length, body.length]);
+    expect(seen.every(([, total]) => total === body.length)).toBe(true);
+  });
+
+  it("moves Deepgram's progress while uploading, before the answer", async () => {
+    let atAnswer: number[] = [];
+    const input = await audioInput(10);
+    server = await fakeServer((_req, res) => {
+      atAnswer = [...input.progress];
+      json(res, { results: { utterances: [{ start: 0, end: 1, transcript: "Hi." }] } });
+    });
+    await transcribeDeepgram(input, { apiKey: KEY, baseUrl: server.url });
+    expectRising(atAnswer, 0.9);
+    expect(input.progress).toEqual([...atAnswer, 1]);
+  });
+
+  it("moves ElevenLabs' progress while uploading, before the answer", async () => {
+    let atAnswer: number[] = [];
+    const input = await audioInput(10);
+    server = await fakeServer((_req, res) => {
+      atAnswer = [...input.progress];
+      json(res, { words: [{ text: "Hi.", start: 0, end: 1, type: "word" }] });
+    });
+    await transcribeElevenLabs(input, { apiKey: KEY, baseUrl: server.url });
+    expectRising(atAnswer, 0.9);
+    expect(input.progress).toEqual([...atAnswer, 1]);
+  });
+
+  it("moves AssemblyAI's progress to 0.2 over the upload, then polls up to 1", async () => {
+    let atUploadAnswer: number[] = [];
+    const input = await audioInput(10);
+    let polls = 0;
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/upload") {
+        atUploadAnswer = [...input.progress];
+        return json(res, { upload_url: "u" });
+      }
+      if (req.method === "POST") return json(res, { id: "t", status: "queued" });
+      polls++;
+      json(res, polls < 3 ? { id: "t", status: "processing" } : { id: "t", status: "completed", words: [{ text: "Hi.", start: 0, end: 900 }] });
+    });
+    await transcribeAssemblyAI(input, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expectRising(atUploadAnswer, 0.2);
+    expect(input.progress.slice(0, atUploadAnswer.length)).toEqual(atUploadAnswer);
+    expect(input.progress.at(-1)).toBe(1);
+    // Never goes down over the whole run.
+    for (let i = 1; i < input.progress.length; i++) expect(input.progress[i]).toBeGreaterThanOrEqual(input.progress[i - 1]);
+  });
+});

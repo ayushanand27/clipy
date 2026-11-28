@@ -141,6 +141,23 @@ export async function runInPieces(
   return { segments: mergePieces(pieces), language, gaps };
 }
 
+/**
+ * An `onUpload` callback that maps the bytes sent onto 0..`upTo` of the
+ * transcription stage, for providers that upload the whole recording in one
+ * request. Values only rise.
+ */
+export function uploadProgress(input: AudioInput, upTo: number): ((sent: number, total: number) => void) | undefined {
+  const report = input.onProgress;
+  if (!report) return undefined;
+  let last = 0;
+  return (sent, total) => {
+    const f = total > 0 ? upTo * Math.min(1, sent / total) : upTo;
+    if (f <= last) return;
+    last = f;
+    report(f);
+  };
+}
+
 /** A provider that only returned plain text: one segment over the speech in the piece. */
 export function wholePieceSegment(text: string, durSec: number, silences: SilenceSpan[] = []): RelativeSegment[] {
   const t = text.trim();
