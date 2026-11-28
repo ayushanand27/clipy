@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { audioInput, fakeServer, hasCommand, tempDir, type FakeServer } from "./helpers.js";
 import {
   ChecksumError,
@@ -59,6 +60,21 @@ describe("LOCAL_MODELS", () => {
 
   it("uses a per-user cache folder", () => {
     expect(defaultModelDir()).toMatch(/clipy-local[\\/]models$/);
+  });
+
+  // The XDG spec says a relative value is invalid and must be ignored. config
+  // (configPath) and the desktop app's Rust port (dirs::cache_dir) both do.
+  it.runIf(process.platform === "linux")("ignores a relative XDG_CACHE_HOME on Linux", () => {
+    try {
+      vi.stubEnv("XDG_CACHE_HOME", "~/.cache");
+      expect(defaultModelDir()).toBe(join(homedir(), ".cache", "clipy-local", "models"));
+      vi.stubEnv("XDG_CACHE_HOME", "cache");
+      expect(defaultModelDir()).toBe(join(homedir(), ".cache", "clipy-local", "models"));
+      vi.stubEnv("XDG_CACHE_HOME", "/srv/cache");
+      expect(defaultModelDir()).toBe("/srv/cache/clipy-local/models");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
