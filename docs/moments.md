@@ -51,9 +51,11 @@ Clicks are inferred evidence: Clipy cannot tell a meaningful click from a
 routine one, so they rank below highlights and drawings.
 
 - Clicks in a row on the same spot are one click moment: each click within
-  1500 ms of the first one and within 28 px of it joins it, as long as it is
-  on the same labelled element. Three quick clicks on Retry are one moment,
-  and its reason says how many times you clicked.
+  1500 ms of the first one and within 28 px of it joins it, unless the two
+  name different elements: when both clicks have a label (or a selector), it
+  must be the same, and a click that has none joins either way. Three quick
+  clicks on Retry are one moment, and its reason says how many times you
+  clicked.
 - The frame is taken at the click. When the app knows what was under the
   pointer (a button's accessibility label), the reason names it.
 - At most 8 click moments of their own; the clicks clicked most often come
@@ -67,13 +69,16 @@ it.
 - A rest is the pointer staying within 28 px of where it stopped for at
   least 900 ms. Rests of that length help the model tie a spoken cue to a
   spot.
-- A rest on its own, with nothing said or clicked around it, needs at least
-  2000 ms to become a moment. Longer rests come first, and there are at most
-  6 of them.
+- A rest that no spoken cue used becomes a moment of its own when it lasts
+  at least 2000 ms and no moment is already picked from 2000 ms before the
+  rest starts to 2000 ms after it ends. Speech around the rest does not stop
+  it; the reason quotes what you said. Longer rests come first, and there are
+  at most 6 of them.
 - The frame is taken at the end of the rest, where the pointer settled.
 
-Highlights, drawings and rests that start within 2000 ms of a moment that is
-already picked are left out, so one action does not give two screenshots.
+Highlights and drawings that start within 2000 ms of a moment that is
+already picked are left out, and so are rests with such a moment near them
+(above), so one action does not give two screenshots.
 
 ## What a model adds
 
