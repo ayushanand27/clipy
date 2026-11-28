@@ -75,6 +75,24 @@ The recorder encodes through FFmpeg 7.
   it cannot find `libclang.dll`, open a new terminal or set
   `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
 
+### Windows build troubleshooting
+
+These come up on Windows and are easy to miss.
+
+1. **Smart App Control.** If Windows 11 Smart App Control is on, it can block
+   `rustc` and the build scripts it compiles. Turn it off in Windows Security,
+   App & browser control, if the build fails with a blocked-program error.
+2. **Variables in Command Prompt.** The commands above are for PowerShell. In
+   Command Prompt (`cmd`), set a variable for the current window with
+   `set LIBCLANG_PATH=C:\Program Files\LLVM\bin`. Using `set` in PowerShell,
+   or `$env:` in cmd, silently does nothing.
+3. **"Access is denied" when rebuilding.** A `clipy-desktop.exe` left running
+   from an earlier `pnpm tauri:dev` locks the file. Close it, or run
+   `taskkill /F /IM clipy-desktop.exe`, then build again.
+4. **The release build is slow at the end.** The release profile uses full LTO
+   with one codegen unit, so the last crate (the final link) can sit for many
+   minutes with no output. That is normal.
+
 ### macOS permissions
 
 A self-built app is signed ad hoc. macOS ties the Screen Recording and

@@ -115,6 +115,9 @@ export default defineConfig(({ mode }) => {
       port: 1420,
       strictPort: true,
       host: "127.0.0.1",
+      // Don't watch the Rust side: on Windows, files that cargo holds open in
+      // src-tauri/target make the watcher crash with EBUSY.
+      watch: { ignored: ["**/src-tauri/**"] },
       // Hot reload via Vite only; Tauri polls the devUrl on boot
       hmr: {
         protocol: "ws",
