@@ -482,6 +482,8 @@ mod tests {
             "client_version",
             "os",
             "os_version",
+            // Windows only: which package the app was installed from.
+            "installer",
             "recordingId",
             "stage",
             "reason_code",
