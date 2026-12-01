@@ -185,7 +185,11 @@
         "verifying": "Checking the download…",
         "downloading": "Downloading {received} of {total}",
         "notDownloaded": "Not downloaded yet ({size}).",
-        "button": "Download"
+        "button": "Download",
+        "cancel": "Cancel",
+        "cancelling": "Cancelling…",
+        "cancelLabel": "Cancel the download",
+        "cancellingLabel": "Cancelling the download"
       },
       "privacyNoticeMac": "With no model provider and Apple Speech, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
       "privacyNoticeWindows": "With no model provider and a downloaded transcription model, nothing leaves this {device}. A model provider receives the transcript text, click labels and a bounded sample of pointer and key events. A transcription key sends the audio to that provider.",
