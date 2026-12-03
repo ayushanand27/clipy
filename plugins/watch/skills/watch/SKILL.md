@@ -49,11 +49,10 @@ unless the user asks to save the video to their Clipy library: `--sync` needs
 a Clipy account and saves the transcript, the AREC document and the selected
 frames (never the video itself) to their private Clipy library.
 
-The first YouTube import downloads yt-dlp, the program that reads YouTube,
-into `~/.clipy/bin` unless it is already on the `PATH` (a Loom import needs it
-only with `--sync`, to cut frames). The CLI then prints "yt-dlp is not
-installed. Downloading it". When it does, tell the user in one line what was
-downloaded and where, so it does not surprise them.
+The first YouTube import may download yt-dlp, the program that reads YouTube,
+into `~/.clipy/bin`. The CLI then prints "yt-dlp is not installed. Downloading
+it". When it does, tell the user in one line what was downloaded and where, so
+it does not surprise them.
 
 Useful flags, only when they apply:
 
@@ -115,47 +114,6 @@ screenshot of each. (If the user has set their own model provider or
 transcription key with `clipy local setup`, the transcript or audio goes to
 that provider under its terms; the default uses neither.)
 
-### A YouTube video with no captions: the local route
-
-`clipy context import "<url>" --local` does not transcribe a URL; it keeps the
-captions-only import. To transcribe a YouTube video on this machine, fetch the
-video with the yt-dlp that Clipy already keeps, then import the file with
-`--local`. Offer this when an import fails with `no_captions` and there is no
-other caption language:
-
-1. Run `clipy local status` and note what is missing, as above.
-2. Tell the user in one or two lines what the route does: it downloads the
-   video (one file with picture and sound, at most 720p) from YouTube to this
-   machine and transcribes it here; add the speech model or engine, with its
-   size, only if status showed it missing. **Ask before running any of it.**
-3. Use the same yt-dlp the CLI uses, the one the failed import already ran.
-   Run `clipy doctor` and read its `yt-dlp` line, which prints which one that
-   is: Clipy's own copy in `~/.clipy/bin` when it is there
-   (`~/.clipy/bin/yt-dlp`, or `~/.clipy/bin/yt-dlp.exe` on Windows, which is
-   `%USERPROFILE%\.clipy\bin\yt-dlp.exe`), otherwise the `yt-dlp` on the
-   `PATH`. Do not download another copy.
-4. After the user agrees (and after any missing setup from above), fetch the
-   video into the current folder:
-
-   ```bash
-   <yt-dlp> --ignore-config --no-playlist -f "b[height<=720]/b" -o "youtube-<id>.%(ext)s" --print after_move:filepath "<url>"
-   ```
-
-   Put the yt-dlp from the step above in place of `<yt-dlp>`: the full path
-   of Clipy's copy, or `yt-dlp` when it is the one on the `PATH`. It prints
-   the path of the saved file. Then import that file:
-
-   ```bash
-   clipy context import "<that file>" --local --json
-   ```
-
-5. Read the result as in step 3 below. The timestamps match the YouTube
-   video, so `&t=<seconds>s` links still work. A video with no speech gives no
-   transcript (`warnings` says so) but still has the key-moment screenshots,
-   which may answer a question about what is on screen. The import keeps its
-   own copy of the video, so tell the user the downloaded file can be deleted;
-   delete it only if they say so.
-
 ## 3. Read the result
 
 With `--json` the command prints one JSON object.
@@ -203,7 +161,7 @@ Read `code` and `remediation` from the JSON and act on them:
 
 | `code` | What to do |
 |---|---|
-| `no_captions` | The video has no usable captions. If the error lists other languages, re-run with `--language <code>`. Otherwise run `clipy local status` first, then offer `--transcript <file.vtt>`, a `--local` import of the video file if the user has it, or, for a YouTube video, the local route under "A YouTube video with no captions". Quote setup sizes only for what status shows missing. If the error says local files cannot be transcribed, this CLI has no on-device transcription: see the note under "A video file on this machine". |
+| `no_captions` | The video has no usable captions. If the error lists other languages, re-run with `--language <code>`. Otherwise run `clipy local status` first, then offer `--transcript <file.vtt>`, or a `--local` import of the video file if the user has it. Quote setup sizes only for what status shows missing. If the error says local files cannot be transcribed, this CLI has no on-device transcription: see the note under "A video file on this machine". |
 | `invalid_url` | Only a single video works, not a channel, playlist, folder or search page, and the Loom link must point at a video that exists. Ask for the video's own link. |
 | `source_unreadable` | The path is not a readable file. Paths are relative to the current folder; check it exists and quote it if it has spaces. |
 | `source_private` | The Loom video is private or password protected. Ask for a public share link. |
