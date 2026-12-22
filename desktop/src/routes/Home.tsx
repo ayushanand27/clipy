@@ -1,4 +1,5 @@
 import { displayContaining } from "../lib/areaSelectGeometry";
+import { formatRecordingBytes } from "../lib/byteSize";
 import {
   displayLayoutKey,
   fallbackSourceForTab,
@@ -7,6 +8,7 @@ import {
 } from "../lib/captureSelection";
 import { cancelWindowPicker, pickWindowInteractively } from "../lib/windowPicker";
 import { SelectDesktopSheet } from "../components/recorder/SelectDesktopSheet";
+import { UploadToClipy } from "../components/UploadToClipy";
 import { DEFAULT_CAMERA_LOOK } from "../lib/cameraLook";
 import { normalizeWebcamAppearance } from "../lib/cameraView";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
@@ -36,6 +38,7 @@ import {
   type EntitlementDto,
   getRecordingGate,
   getReadyUpdate,
+  getUpdatePromptSnoozedUntil,
   getRecordingSettings,
   getRecordingState,
   getWebcamBubbleState,
@@ -68,6 +71,7 @@ import {
   onUploadProgress,
   requestCameraPermission,
   restartToApplyUpdate,
+  snoozeUpdatePrompt,
   retryRecoverableRecording,
   setPopoverHeight,
   setRecordingControlsLayout,
@@ -121,7 +125,7 @@ import {
 } from "../lib/bridge";
 import { preferredWebcamDeviceId } from "../lib/webcamDevices";
 import { DEFAULT_WEBCAM_SHAPE, DEFAULT_WEBCAM_SIZE } from "../lib/webcamAppearance";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isLinux, isMacOS, isWindows, usesCtrlShortcuts } from "../lib/platform";
 import { applyRecorderGlass, clearRecorderGlass, recorderLook, setRecorderLookAttribute } from "../lib/recorderLook";
 import { ClipyWordmark } from "../components/ClipyWordmark";
 import ProGateCard from "./ProGateCard";
@@ -129,6 +133,7 @@ import { UpgradeBanner, upgradeUrl } from "../components/UpgradePrompt";
 import { nativeCameraId, type CameraDevice } from "../lib/windowsCamera";
 import { WhatsNewCard } from "../components/WhatsNewCard";
 import { ModelDownloadNotice } from "../components/ModelDownloadNotice";
+import { DiskSpaceNotice } from "../components/RecordingsLocation";
 import { MeetingOfferBanner } from "../components/MeetingOfferBanner";
 import { captureScreenshot, getRecorderShortcuts, onScreenshotFinished, onScreenshotShortcut, revealScreenshot, SCREENSHOT_EDITOR_BUSY, offerOnboardingWindow, showNotesWindow, showOnboardingWindow, showScreenshotPanel, showLocalLibrary, showSettingsWindow, updateScreenshotEditor, type ScreenshotDto, type ScreenshotModeDto } from "../lib/bridge";
 import { hotkeyKeycaps } from "../lib/hotkey";
@@ -144,7 +149,9 @@ import { isWindowOnlyCapture, windowOnlyCameraNote, windowSourceHint, windowSour
 import { useDesktopT, type DesktopT } from "../lib/messages";
 import { Icon, Menu, OnOffPill, PrimaryButton, Row, ScreenHeader, type MenuItem, SectionTitle } from "../components/recorder/ui";
 import { APP_NAME, LOCAL_EDITION, LOCAL_PROJECT_URL } from "../lib/edition";
+import { useMacAppRecordsScreen } from "../lib/olderMacos";
 import { LocalDestination } from "../edition-local/LocalDestination";
+import { LocalPitchBanner } from "../components/LocalPitchBanner";
 
 type ThumbnailMap = Record<string, string | null>;
 type AreaCaptureSource = Extract<CaptureSourceDto, { type: "area" }>;
@@ -166,7 +173,12 @@ function localStageLabel(status: LocalRecordingProgressDto, t: DesktopT): string
     case "recording":
       return t("home.localStage.recording");
     case "transcribing":
-      return isWindows ? t("home.localStage.transcribingWindows") : t("home.localStage.transcribingMac");
+      return byPlatform({
+        mac: t("home.localStage.transcribingMac"),
+        windows: t("home.localStage.transcribingWindows"),
+        // Linux transcribes with the downloaded model, on the machine.
+        linux: t("home.localStage.transcribingOnDevice", { device: deviceName }),
+      });
     case "selecting":
       return t("home.localStage.selecting");
     case "extracting":
@@ -367,6 +379,8 @@ interface Props {
 const RECORDING_NOTES_KEY = "recording_notes";
 const settingsStore = new LazyStore("settings.json");
 const CLIPY_HOME_URL = LOCAL_EDITION ? LOCAL_PROJECT_URL : "https://clipy.online";
+/** Where a Mac below macOS 13 gets the Chrome extension (it records there). */
+const CHROME_EXTENSION_PAGE_URL = "https://clipy.online/chrome-screen-recorder";
 /** How often opening the popover may trigger an update check. */
 /** How long the popover must stay unfocused before the source highlight
  * follows it down. Longer than AppKit's key-window bounce, shorter than a
@@ -402,19 +416,6 @@ function formatElapsed(ms: number | null): string {
   const s = (total % 60).toString().padStart(2, "0");
   return `${m}:${s}`;
 }
-
-function formatBytes(bytes: number | null): string {
-  if (bytes === null || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  let v = bytes;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
-
 
 function formatRecoveryAge(updatedAtMs: number, t: DesktopT): string {
   const minutes = Math.max(1, Math.round((Date.now() - updatedAtMs) / 60_000));
@@ -675,6 +676,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const [localJob, setLocalJob] = useState<LocalRecordingProgressDto | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A take refused for lack of space: offer another drive or folder.
+  const [diskSpaceNotice, setDiskSpaceNotice] = useState(false);
+  const macRecordsScreen = useMacAppRecordsScreen();
   const [sources, setSources] = useState<CaptureSourcesDto | null>(null);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [loadingSources, setLoadingSources] = useState(false);
@@ -780,7 +784,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   // Background update watch staged a new bundle on disk; a restart applies
   // it. Prompt is idle-gated so it never interrupts a recording flow.
   const [readyUpdateVersion, setReadyUpdateVersion] = useState<string | null>(null);
-  const [updateRestartDismissed, setUpdateRestartDismissed] = useState(false);
+  // "Later" hides the card for a day (unix ms, kept by Rust so it survives
+  // a relaunch). Infinity: an older binary without the snooze command, so
+  // it stays hidden for this session only, as before.
+  const [updateSnoozedUntil, setUpdateSnoozedUntil] = useState<number | null>(null);
   // Server policy says this version is below the supported minimum: the
   // update dialog becomes blocking (no "Later") and recording is refused
   // Rust-side until the update installs.
@@ -840,7 +847,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       5000,
     );
     // The annotation window reports its own upload failures.
-    if (shot.uploadError && !fromEditor) setError(t("home.shot.shareFailed", { device: isWindows ? "PC" : "Mac", error: shot.uploadError }));
+    if (shot.uploadError && !fromEditor) setError(t("home.shot.shareFailed", { device: deviceName, error: shot.uploadError }));
   };
   const reportShotRef = useRef(reportShot);
   reportShotRef.current = reportShot;
@@ -1071,7 +1078,23 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     if (LOCAL_EDITION) return;
     const version = await getReadyUpdate().catch(() => null);
     setReadyUpdateVersion(version);
+    setUpdateSnoozedUntil(await getUpdatePromptSnoozedUntil());
   }, []);
+  // Bring the card back when the snooze runs out while the app stays open.
+  useEffect(() => {
+    if (updateSnoozedUntil === null || !Number.isFinite(updateSnoozedUntil)) return;
+    const wait = updateSnoozedUntil - Date.now();
+    if (wait <= 0) {
+      setUpdateSnoozedUntil(null);
+      return;
+    }
+    // setTimeout overflows past about 24.8 days; a snooze is one day.
+    const timer = window.setTimeout(
+      () => setUpdateSnoozedUntil(null),
+      Math.min(wait, 2_000_000_000),
+    );
+    return () => window.clearTimeout(timer);
+  }, [updateSnoozedUntil]);
   // `audioOptions` is the saved PREFERENCE and is never rewritten because a
   // device is unplugged (Cap keeps its `micName` the same way). This is the
   // value a recording actually uses: the preferred mic when connected, else
@@ -1209,7 +1232,12 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       const message = isPermissionDeniedError(err)
         ? t("home.camera.permissionBubble")
         : isNoCameraAvailableError(err)
-          ? t("home.camera.noCamera")
+          ? byPlatform({
+              mac: t("home.camera.noCamera"),
+              // No MacBook lid to open on a PC or a Linux computer.
+              windows: t("home.camera.noCameraOnDevice"),
+              linux: t("home.camera.noCameraOnDevice"),
+            })
           : t("home.camera.failedToStart", { error: String(err) });
       setWebcamError(message);
     } finally {
@@ -1790,9 +1818,10 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
       .catch(() => {})
       .finally(() => {
         setRecordingSettingsLoaded(true);
-        // Windows has no capture permissions, so setup is complete in the
-        // same render; otherwise the setup window opens before the check.
-        if (isWindows) setPermissionSetupComplete(true);
+        // Windows and Linux have no capture permissions to grant (on Wayland
+        // the desktop asks for each take instead), so setup is complete in
+        // the same render; otherwise the setup window opens before the check.
+        if (!isMacOS) setPermissionSetupComplete(true);
         if (cameraOnlyRef.current) {
           void refreshWebcamDevices(false);
           void listAudioInputDevices().then(setAudioDevices).catch(() => {});
@@ -1862,13 +1891,15 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
     // window is open; the query covers ones staged while it was closed.
     if (!LOCAL_EDITION) onUpdateReady((version) => {
       setReadyUpdateVersion(version);
-      setUpdateRestartDismissed(false);
     }).then((fn) => {
       offUpdateReady = fn;
       getReadyUpdate()
         .then((version) => {
           if (version) setReadyUpdateVersion(version);
         })
+        .catch(() => {});
+      getUpdatePromptSnoozedUntil()
+        .then((until) => setUpdateSnoozedUntil(until))
         .catch(() => {});
     });
 
@@ -2542,12 +2573,17 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           .catch(() => {});
         return;
       }
+      if (failure.code === "disk_space") {
+        setDiskSpaceNotice(true);
+        return;
+      }
       showToast(failure.message, 7000);
     }
   };
 
   const handleConfirmAndStart = async () => {
     setError(null);
+    setDiskSpaceNotice(false);
     setMicCheckError(null);
     if (!cameraOnlyRef.current && !sourceMatchesTab(pendingSelection, sourceTabRef.current)) {
       setError(t("home.errors.chooseSource"));
@@ -2669,9 +2705,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   const uploadPercent = Math.round(uploadRatio * 100);
   const uploadStatusText = (() => {
     if (!upload) return t("home.upload.preparing");
-    const uploaded = formatBytes(upload.bytes_uploaded);
+    const uploaded = formatRecordingBytes(upload.bytes_uploaded);
     if (uploadTotalBytes > 0) {
-      return t("home.upload.progress", { uploaded, total: formatBytes(uploadTotalBytes) });
+      return t("home.upload.progress", { uploaded, total: formatRecordingBytes(uploadTotalBytes) });
     }
     return uploaded;
   })();
@@ -2960,7 +2996,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "," || event.altKey || event.shiftKey) return;
-      if (isWindows ? !event.ctrlKey || event.metaKey : !event.metaKey || event.ctrlKey) return;
+      if (usesCtrlShortcuts ? !event.ctrlKey || event.metaKey : !event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       settingsShortcutRef.current();
     };
@@ -3000,8 +3036,9 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               [
                 { value: "video", icon: "video", label: t("home.recordVideo") },
                 { value: "screenshot", icon: "photo", label: t("home.takeScreenshot") },
-                // Talk to your agent and its history: macOS, and the
-                // official Windows app (Clipy Local on Windows has no keys).
+                // Talk to your agent and its history: macOS, Linux (X11),
+                // and the official Windows app (Clipy Local on Windows has
+                // no keys).
                 ...(isWindows && LOCAL_EDITION ? [] : [{ value: "transcribe", icon: "mic", label: t("home.transcribe") }]),
               ] as Array<{ value: CaptureMode; icon: "video" | "photo" | "mic"; label: string }>
             ).map((m) => (
@@ -3154,7 +3191,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                         {t("home.recovery.from", { age: formatRecoveryAge(recording.updated_at_ms, t) })}
                       </p>
                       <p className="mt-0.5 text-xs text-ink-secondary">
-                        {t("home.recovery.sizeExpiry", { size: formatBytes(recording.bytes), expiry: formatRecoveryExpiry(recording.expires_at_ms, t) })}
+                        {t("home.recovery.sizeExpiry", { size: formatRecordingBytes(recording.bytes), expiry: formatRecoveryExpiry(recording.expires_at_ms, t) })}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
@@ -3204,10 +3241,16 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
           <WhatsNewCard onError={setError} onLayoutChange={scheduleFit} />
         )}
 
+        {/* Not enough space where recordings are saved: another drive
+            with room, or any folder (Settings, Video & audio). */}
+        {phase === "idle" && diskSpaceNotice && (
+          <DiskSpaceNotice onDismiss={() => setDiskSpaceNotice(false)} onLayoutChange={scheduleFit} />
+        )}
+
         {/* The default transcription model downloading by itself:
-            progress and Cancel, then one "now uses" note. Mac and
-            Windows, official app, idle only. */}
-        {!LOCAL_EDITION && (isMacOS || isWindows) && phase === "idle" && captureSetupComplete && !gated && !startingRecording && activePanel === null && (
+            progress and Cancel, then one "now uses" note. Mac, Windows
+            and Linux, official app, idle only. */}
+        {!LOCAL_EDITION && (isMacOS || isWindows || isLinux) && phase === "idle" && captureSetupComplete && !gated && !startingRecording && activePanel === null && (
           <ModelDownloadNotice onError={setError} onLayoutChange={scheduleFit} />
         )}
 
@@ -3329,7 +3372,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                   </button>
                 ) : (
                   <button type="button" onClick={() => void revealScreenshot(lastShot.path).catch(() => {})} className="font-medium text-sheet-link hover:underline">
-                    {isWindows ? t("home.shot.showInFolder") : t("home.shot.showInFinder")}
+                    {isMacOS ? t("home.shot.showInFinder") : t("home.shot.showInFolder")}
                   </button>
                 )}
               </div>
@@ -3391,6 +3434,21 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               <p className="px-1 text-[12px] text-ink-secondary">{t("home.noWindows")}</p>
             )}
             {sourcesError && <p className="px-1 text-[12px] text-flash-600">{sourcesError}</p>}
+            {/* macOS 12: ScreenCaptureKit sends no frame there, so say where
+                this Mac records before Start rather than after a stopped take. */}
+            {!macRecordsScreen && sourceChoice !== "camera" && (
+              <div className="flex items-start gap-2 px-1">
+                <Icon name="info" size={14} className="mt-[1px] shrink-0 text-ink-secondary" />
+                <p className="min-w-0 flex-1 text-[12px] leading-snug text-ink-secondary">
+                  {LOCAL_EDITION ? t("home.olderMacos.noteLocal", { app: APP_NAME }) : t("home.olderMacos.note")}
+                </p>
+                {!LOCAL_EDITION && (
+                  <button type="button" onClick={() => void open(CHROME_EXTENSION_PAGE_URL).catch((err) => setError(String(err)))} className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline">
+                    {t("home.olderMacos.getExtension")}
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Screen access is asked for in a separate window; the source
                 row stays so Camera only remains reachable without it. */}
@@ -3501,13 +3559,16 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
                   {localStageLabel(localJob, t)}
                 </p>
                 {localJob.stage === "ready" && (
-                  <button
-                    type="button"
-                    onClick={() => void showLocalViewer(localJob.id)}
-                    className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline"
-                  >
-                    {t("home.open")}
-                  </button>
+                  <span className="flex shrink-0 flex-wrap items-center justify-end gap-x-2.5 text-[12px]">
+                    <UploadToClipy id={localJob.id} cloud={localJob.cloud} uploading={localJob.uploading} variant="link" />
+                    <button
+                      type="button"
+                      onClick={() => void showLocalViewer(localJob.id)}
+                      className="shrink-0 text-[12px] font-medium text-sheet-link hover:underline"
+                    >
+                      {t("home.open")}
+                    </button>
+                  </span>
                 )}
               </div>
             )}
@@ -3535,7 +3596,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               {formatElapsed(state.elapsed_ms)}
             </p>
             <p className="text-[11px] text-ink-secondary">
-              {t("home.written", { size: formatBytes(state.bytes_written) })}
+              {t("home.written", { size: formatRecordingBytes(state.bytes_written) })}
             </p>
             {state.mic_silence_warning && (
               <p className="w-full rounded-lg border border-flash-500/30 bg-flash-500/10 px-3 py-2 text-left text-[11px] leading-relaxed text-flash-600">
@@ -3639,6 +3700,8 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
         <UpgradeBanner onUpgrade={() => void handleUpgrade("banner")} />
       )}
 
+      {(LOCAL_EDITION || !user) && phase === "idle" && captureSetupComplete && <LocalPitchBanner onSignIn={LOCAL_EDITION ? undefined : onCloud} />}
+
       {phase === "idle" && captureSetupComplete && !gated && captureMode !== "transcribe" && (
         <nav className="relative z-10 flex flex-shrink-0 items-start justify-around px-1 pb-2 pt-0" aria-label={t("home.strip.label")}>
           <StripButton icon="effects" label={t("home.strip.effects")} active={activePanel === "effects"} marked={false} onClick={() => setActivePanel((p) => (p === "effects" ? null : "effects"))} />
@@ -3711,7 +3774,7 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
 
       {!LOCAL_EDITION && state.phase === "idle" &&
         readyUpdateVersion &&
-        !updateRestartDismissed &&
+        updateSnoozedUntil === null &&
         !updatePrompt &&
         !forcedUpdate && (
           // `absolute` inside the popover shell, not `fixed`: the shell is
@@ -3745,7 +3808,14 @@ export default function Home({ user, onCloud, initialLocal = false }: Props) {
               </button>
               <button
                 type="button"
-                onClick={() => setUpdateRestartDismissed(true)}
+                onClick={() => {
+                  setUpdateSnoozedUntil(Number.POSITIVE_INFINITY);
+                  snoozeUpdatePrompt()
+                    .then((until) => {
+                      if (until !== null) setUpdateSnoozedUntil(until);
+                    })
+                    .catch(() => {});
+                }}
                 className="shrink-0 rounded-lg border border-subtle px-3 py-2 text-[12px] font-medium text-ink-secondary transition-colors hover:text-ink-text focus:outline-none focus:ring-2 focus:ring-white/20"
               >
                 {t("home.later")}

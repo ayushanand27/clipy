@@ -5,7 +5,9 @@ import {
   installWebviewErrorReporting,
   onAuthStateChanged,
   onScreenshotShortcut,
+  getDistribution,
   reportWebviewError,
+  setGuestMode,
   showScreenshotPanel,
   type AuthStateDto,
 } from "./lib/bridge";
@@ -34,13 +36,40 @@ import Library from "./routes/Library";
 import CursorTarget from "./routes/CursorTarget";
 import CursorTrail from "./routes/CursorTrail";
 import DictationPill from "./routes/DictationPill";
+import DebugOverlay from "./routes/DebugOverlay";
 import { LOCAL_EDITION } from "./lib/edition";
+import {
+  cachedDesktopConfig,
+  cachedGithubInstall,
+  fetchDesktopConfig,
+  guestModeAvailable,
+  saveGithubInstall,
+} from "./lib/desktopConfig";
 import LocalEditionGate from "./edition-local/LocalEditionGate";
 import FirstLaunchUpdate from "./components/FirstLaunchUpdate";
 
 // The first-launch update screen covers the two windows a fresh install
 // shows: the setup window (a first launch opens it instead of the popover)
 // and the main popover (loading, sign-in or Home). Other windows never do.
+const GUEST_KEY = "clipy:use-without-account";
+
+function readGuestChoice(): boolean {
+  try {
+    return localStorage.getItem(GUEST_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveGuestChoice(guest: boolean): void {
+  try {
+    if (guest) localStorage.setItem(GUEST_KEY, "1");
+    else localStorage.removeItem(GUEST_KEY);
+  } catch {
+    // Storage blocked: the choice lasts until the app closes.
+  }
+}
+
 export default function App() {
   const hash = window.location.hash;
   const mainWindow = !LOCAL_EDITION && (hash === "" || hash === "#" || hash === "#onboarding");
@@ -56,7 +85,50 @@ function AppRoutes() {
   const t = useTranslations("desktop.app");
   const [hash, setHash] = useState(window.location.hash);
   const [state, setState] = useState<AuthStateDto | null>(null);
-  const [localGuest, setLocalGuest] = useState(false);
+  // Remote switch: whether "Use without an account" is offered. Last known
+  // answer at first, then the server's.
+  const [remoteConfig, setRemoteConfig] = useState(() => cachedDesktopConfig());
+  const [githubInstall, setGithubInstall] = useState(() => cachedGithubInstall());
+  const guestMode = guestModeAvailable(remoteConfig, githubInstall);
+  // Chose "Use without an account": remembered while guest mode is on, so the
+  // app opens straight into Home next time until they sign in. With it off,
+  // Home without an account is only the way back to saved recordings, for
+  // this session.
+  const [localGuest, setLocalGuestState] = useState(
+    () => guestModeAvailable(cachedDesktopConfig(), cachedGithubInstall()) && readGuestChoice(),
+  );
+  const setLocalGuest = (guest: boolean) => {
+    setLocalGuestState(guest);
+    saveGuestChoice(guest && guestMode);
+  };
+  // Signing in, from any path (Login, the tray, a deep link), spends the
+  // guest choice, so signing out later shows Login again. Home reads
+  // `initialLocal` when it mounts, so the first signed-in Home still opens in
+  // Local mode.
+  const signedIn = Boolean(state?.signed_in);
+  useEffect(() => {
+    if (LOCAL_EDITION) return;
+    const controller = new AbortController();
+    void fetchDesktopConfig(controller.signal).then((config) => {
+      if (!controller.signal.aborted) setRemoteConfig(config);
+    });
+    void getDistribution()
+      .then((source) => {
+        const github = source === "github";
+        saveGithubInstall(github);
+        if (!controller.signal.aborted) setGithubInstall(github);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    if (signedIn && localGuest) setLocalGuest(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, localGuest]);
+  useEffect(() => {
+    if (LOCAL_EDITION) return;
+    void setGuestMode(guestMode && localGuest && !signedIn).catch(() => {});
+  }, [guestMode, localGuest, signedIn]);
 
   useEffect(() => {
     const onHash = () => setHash(window.location.hash);
@@ -87,6 +159,7 @@ function AppRoutes() {
     hash === "#cursor-target" ||
     hash === "#cursor-trail" ||
     hash === "#dictation-pill" ||
+    hash === "#debug-overlay" ||
     hash === "#onboarding" ||
     hash.startsWith("#whats-new") ||
     hash.startsWith("#settings") ||
@@ -190,6 +263,7 @@ function AppRoutes() {
   if (hash === "#cursor-target") return <CursorTarget />;
   if (hash === "#cursor-trail") return <CursorTrail />;
   if (hash === "#dictation-pill") return <DictationPill />;
+  if (hash === "#debug-overlay") return <DebugOverlay />;
   if (hash === "#onboarding") return <Onboarding />;
   if (hash.startsWith("#whats-new")) return <WhatsNew />;
   if (hash.startsWith("#settings")) return <SettingsWindow />;
@@ -218,12 +292,9 @@ function AppRoutes() {
   }
 
   if (state.signed_in && state.user) return <Home key={state.user.id} user={state.user} initialLocal={localGuest} />;
-  // Signed out, the popover leads with one action: sign in. The guest route
-  // into Home is kept because a session that expires or is revoked strands
-  // the user's saved local recordings behind this screen, and
-  // `local/README.md` promises they can still open those folders. Login only
-  // surfaces the link when something is actually saved, and Home's local
-  // panel (plus the Rust preflight) still demands a signed-in session for a
-  // new capture or a retry.
-  return localGuest ? <Home user={null} onCloud={() => setLocalGuest(false)} /> : <Login onLocal={() => setLocalGuest(true)} />;
+  // Signed out, Login offers sign-in and "Use without an account". A guest
+  // records Local takes, processed on this computer (the Rust preflight and
+  // moment selection fall back to on-device when there is no token), and
+  // sees the sign-up pitch; signing in from there returns to Login.
+  return localGuest ? <Home user={null} onCloud={() => setLocalGuest(false)} /> : <Login guestMode={guestMode} onLocal={() => setLocalGuest(true)} />;
 }

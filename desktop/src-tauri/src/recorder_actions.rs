@@ -347,15 +347,5 @@ pub fn handle(app: &AppHandle, shortcut: &Shortcut) -> bool {
 }
 
 pub fn play_stop_sound() {
-    #[cfg(target_os = "macos")]
-    {
-        std::thread::spawn(|| {
-            let _ = std::process::Command::new("/usr/bin/afplay")
-                .arg("/System/Library/Sounds/Pop.aiff")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        });
-    }
+    crate::sound_cue::play_recording_stop();
 }

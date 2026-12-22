@@ -26,8 +26,15 @@ pub const RECORDING_CANCELLED: &str = "recording_cancelled";
 pub const RECORDING_ABANDONED: &str = "recording_abandoned";
 pub const RECORDING_RECOVERED: &str = "recording_recovered";
 pub const RECORDING_RECOVERY_FAILED: &str = "recording_recovery_failed";
+/// A Local recording the user sent to Clipy from the app (Upload to Clipy).
+pub const LOCAL_TAKE_UPLOADED: &str = "local_take_uploaded";
+pub const LOCAL_TAKE_UPLOAD_FAILED: &str = "local_take_upload_failed";
 /// Periodic resource sample during a take (`recording_health.rs`).
 pub const RECORDING_HEALTH: &str = "recording_health";
+/// A Talk to your agent take ended: Show or Dictate (`stage`), why
+/// (`reason_code`: key_released, key_tapped, escape, shortcut, time_limit,
+/// recording_controls, recording_started) and how long it ran.
+pub const TALK_TAKE_ENDED: &str = "talk_take_ended";
 
 // Auto-update lifecycle. Without these, an install that had an update
 // waiting for a restart looked the same as one whose check or download was
@@ -117,6 +124,34 @@ impl Event {
 
     pub fn elapsed_ms(mut self, elapsed_ms: u64) -> Self {
         self.elapsed_ms = Some(elapsed_ms);
+        self
+    }
+
+    /// What the server said when an upload request failed: `http_status`,
+    /// `server_code` (the `code` of its JSON error) and `step` (`initiate`,
+    /// `chunk`, `finalize`, `complete`, or `fallback_step` when no server
+    /// answer is in the chain, e.g. `recovery`). Read off the typed chain,
+    /// never the message. All three keys are on the relay allowlist.
+    pub fn failure_detail(mut self, err: &anyhow::Error, fallback_step: Option<&str>) -> Self {
+        let detail = failure_detail(err, fallback_step);
+        if let Some(status) = detail.http_status {
+            self.extra.insert("http_status".into(), json!(status));
+        }
+        if let Some(code) = detail.server_code {
+            self.extra.insert("server_code".into(), Value::String(code));
+        }
+        if let Some(step) = detail.step {
+            self.extra.insert("step".into(), Value::String(step));
+        }
+        self
+    }
+
+    /// The API host the upload talked to (host only, never a path or a
+    /// query), so a client pointed somewhere other than clipy.online shows.
+    pub fn api_host(mut self, api_base: &str) -> Self {
+        if let Some(host) = api_host_of(api_base) {
+            self.extra.insert("api_host".into(), Value::String(host));
+        }
         self
     }
 
@@ -212,6 +247,40 @@ pub fn classify(err: &anyhow::Error, default_reason: &str) -> (&'static str, Str
     }
 }
 
+/// The server's side of a failed upload request, for
+/// [`Event::failure_detail`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FailureDetail {
+    pub http_status: Option<u16>,
+    pub server_code: Option<String>,
+    pub step: Option<String>,
+}
+
+pub fn failure_detail(err: &anyhow::Error, fallback_step: Option<&str>) -> FailureDetail {
+    match crate::api_error::refusal_of(err) {
+        Some(refusal) => FailureDetail {
+            http_status: Some(refusal.status),
+            server_code: refusal.code.as_deref().map(slug),
+            step: Some(slug(&refusal.step)),
+        },
+        None => FailureDetail {
+            step: fallback_step.map(slug),
+            ..FailureDetail::default()
+        },
+    }
+}
+
+/// Lowercase host of an API base URL; `None` for anything unparseable.
+fn api_host_of(api_base: &str) -> Option<String> {
+    let host = url::Url::parse(api_base).ok()?.host_str()?.to_ascii_lowercase();
+    let valid = !host.is_empty()
+        && host.len() <= 80
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    valid.then_some(host)
+}
+
 fn reported_os() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -221,7 +290,11 @@ fn reported_os() -> &'static str {
     {
         "macOS"
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        "Linux"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         "Other"
     }
@@ -370,6 +443,73 @@ mod tests {
                 .context("start streaming upload"),
         );
         assert_eq!(classify(&err, "capture_unavailable").0, RECORDING_BLOCKED);
+    }
+
+    #[test]
+    fn a_refused_chunk_carries_status_code_and_step() {
+        let body = r#"{"error":"Invalid upload session","code":"invalid_session"}"#;
+        let err = anyhow::Error::new(crate::api_error::ApiRefusal::parse(400, body, "chunk 7"))
+            .context("uploading chunk");
+        let (name, reason) = classify(&err, "chunk_failed");
+        assert_eq!(name, RECORDING_FAILED);
+        assert_eq!(reason, "invalid_session");
+        assert_eq!(
+            failure_detail(&err, Some("recovery")),
+            FailureDetail {
+                http_status: Some(400),
+                server_code: Some("invalid_session".into()),
+                step: Some("chunk".into()),
+            }
+        );
+        let properties = Event::new(RECORDING_FAILED)
+            .failure_detail(&err, None)
+            .properties();
+        assert_eq!(properties["http_status"], serde_json::json!(400));
+        assert_eq!(properties["server_code"], serde_json::json!("invalid_session"));
+        assert_eq!(properties["step"], serde_json::json!("chunk"));
+    }
+
+    #[test]
+    fn a_refusal_without_a_code_still_names_status_and_step() {
+        let err = anyhow::Error::new(crate::api_error::ApiRefusal::parse(502, "<html>", "finalize"));
+        let detail = failure_detail(&err, None);
+        assert_eq!(detail.http_status, Some(502));
+        assert_eq!(detail.server_code, None);
+        assert_eq!(detail.step.as_deref(), Some("finalize"));
+        let properties = Event::new(RECORDING_FAILED).failure_detail(&err, None).properties();
+        assert!(properties.get("server_code").is_none());
+    }
+
+    #[test]
+    fn a_local_failure_has_only_the_callers_step() {
+        let err = anyhow::anyhow!("socket closed").context("start recovery upload");
+        assert_eq!(
+            failure_detail(&err, Some("recovery")),
+            FailureDetail {
+                step: Some("recovery".into()),
+                ..FailureDetail::default()
+            }
+        );
+        let properties = Event::new(RECORDING_RECOVERY_FAILED)
+            .failure_detail(&err, None)
+            .properties();
+        assert!(properties.get("http_status").is_none());
+        assert!(properties.get("step").is_none());
+    }
+
+    #[test]
+    fn api_host_is_the_host_alone() {
+        assert_eq!(api_host_of("https://clipy.online").as_deref(), Some("clipy.online"));
+        assert_eq!(
+            api_host_of("https://Staging.Clipy.Online/api?token=x").as_deref(),
+            Some("staging.clipy.online")
+        );
+        assert_eq!(api_host_of("http://localhost:3000").as_deref(), Some("localhost"));
+        assert_eq!(api_host_of("not a url"), None);
+        let properties = Event::new(RECORDING_FAILED)
+            .api_host("https://user:pw@clipy.online/x")
+            .properties();
+        assert_eq!(properties["api_host"], serde_json::json!("clipy.online"));
     }
 
     #[test]

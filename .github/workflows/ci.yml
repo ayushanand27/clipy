@@ -66,9 +66,21 @@ jobs:
           echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
 
   packages:
-    name: Packages (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    name: Packages (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # Every OS on Node 24, plus the oldest supported Node (20.19) on Linux.
+    # What breaks on an older Node (a missing API) rarely depends on the OS,
+    # so 20.19 on macOS and Windows as well would add two slow jobs to every
+    # pull request for little extra coverage.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, node: '24' }
+          - { os: ubuntu-24.04, node: '20.19' }
+          - { os: macos-15, node: '24' }
+          - { os: windows-latest, node: '24' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,15 +88,26 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install ffmpeg on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install ffmpeg
+
+      - name: Install ffmpeg on Windows
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress --yes
 
       # With ffmpeg (x11grab, libx264), Xvfb and XTest present the capture
       # tests also record a real virtual display.
       - name: Install ffmpeg and a virtual display
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libxtst6
@@ -133,6 +156,44 @@ jobs:
 
       - run: cargo clippy --locked --all-targets -- -D warnings
 
+  # Holds the Rust moment planner (clipy-local-moments) to the TypeScript one
+  # in packages/moments on generated recordings. The seeds are fixed, so every
+  # run checks the same inputs and a failure reproduces locally with the same
+  # command. A difference prints the shrunk input and fails the job.
+  moments-parity:
+    name: Moments parity (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+
+      - run: pnpm install --frozen-lockfile
+
+      # The script builds the crate's plan_rules and plan_with_model examples.
+      - name: Rules path
+        run: |
+          node packages/moments/scripts/parity-fuzz.mjs --cases 2000 --seed 1
+          node packages/moments/scripts/parity-fuzz.mjs --cases 2000 --seed 2 --chaos
+
+      - name: Model path
+        run: |
+          node packages/moments/scripts/parity-fuzz.mjs --cases 1000 --seed 1 --model
+          node packages/moments/scripts/parity-fuzz.mjs --cases 1000 --seed 2 --model --chaos
+
   desktop-macos:
     name: Clipy Local (macOS)
     needs: changes
@@ -151,7 +212,7 @@ jobs:
         with:
           package_json_file: desktop/package.json
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -183,6 +244,12 @@ jobs:
       - name: Install ffprobe
         run: brew install ffmpeg
 
+      # rust-cache can restore sherpa-onnx's extracted lib folder without its
+      # static libraries; see the script for why that breaks the link.
+      - name: Drop stale sherpa-onnx build output
+        working-directory: desktop/src-tauri
+        run: bash ../scripts/drop-stale-sherpa-onnx.sh
+
       - name: Rust tests
         run: bash scripts/test-rust.sh --locked --lib
 
@@ -203,10 +270,12 @@ jobs:
       - name: Desktop script tests
         run: node --test scripts/*.test.mjs
 
-  # Compile check only: Clipy Local does not record on Linux yet, so there is
-  # nothing to run. Uses the distribution's FFmpeg (6.1 on Ubuntu 24.04).
+  # Builds and tests Clipy Local on Ubuntu 24.04 against the distribution's
+  # FFmpeg (6.1), like desktop/README.md tells a person to. The Rust tests run
+  # under Xvfb with a window manager and a PulseAudio server, so the live X11,
+  # capture and audio tests record a real (virtual) display.
   desktop-linux:
-    name: Clipy Local (Linux compile)
+    name: Clipy Local (Linux)
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
@@ -223,7 +292,7 @@ jobs:
         with:
           package_json_file: desktop/package.json
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -238,32 +307,82 @@ jobs:
           workspaces: desktop/src-tauri -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Tauri's Linux prerequisites, ALSA for cpal, and FFmpeg's development
-      # files for ffmpeg-sys-next. desktop/README.md lists the same packages.
+      # Tauri's Linux prerequisites, ALSA and PipeWire for audio, X11/XCB for
+      # capture and input, FFmpeg's development files for ffmpeg-sys-next
+      # (desktop/README.md lists the same packages), plus what the tests run
+      # against: Xvfb and Openbox for a display, PulseAudio for audio devices,
+      # and ffmpeg/ffprobe, which the encoder tests check their output with.
       - name: Install system packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libclang-dev \
+            build-essential pkg-config clang libclang-dev \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            libasound2-dev \
-            libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev
+            libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libx11-dev libxcb1-dev libxi-dev libxtst-dev libxrandr-dev libxfixes-dev \
+            libavcodec-dev libavdevice-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev \
+            xvfb xauth openbox xterm x11-apps x11-utils x11-xserver-utils xdotool \
+            pulseaudio pulseaudio-utils dbus-x11 ffmpeg
 
       - run: pnpm install --frozen-lockfile
+      - run: pnpm test
       - run: pnpm tauri:icon
-      - run: pnpm run build
+
+      - name: Window typecheck and build
+        run: |
+          pnpm exec tsc --noEmit
+          pnpm run build
 
       # Links target/native-deps (FFMPEG_DIR in .cargo/config.toml) to the
       # system FFmpeg.
       - run: node scripts/setup-native-deps.mjs
 
-      - name: Cargo check
-        working-directory: desktop/src-tauri
-        run: cargo check --locked
+      # clipy-local-stt links sherpa-onnx statically on Linux. Give its build
+      # script the verified archive so it never makes an unchecked download.
+      - name: Stage verified sherpa-onnx archive
+        run: |
+          archive_dir=$(mktemp -d)
+          archive=sherpa-onnx-v2.0.2-linux-x64-static-lib.tar.bz2
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.2/$archive" \
+            -o "$archive_dir/$archive"
+          printf '%s  %s\n' 082743c80ec9d3fd739df174b9e46ab08ac77c9f57a1d2b09977a7fd5324727d \
+            "$archive_dir/$archive" | sha256sum --check
+          printf 'SHERPA_ONNX_ARCHIVE_DIR=%s\n' "$archive_dir" >> "$GITHUB_ENV"
 
-      - name: Check the unsupported capture response
+      # A virtual 1920x1080 display with RandR, a window manager (EWMH
+      # window lists, focus), a green root with a red xterm and an xclock,
+      # and a PulseAudio server whose default output and input carry steady
+      # tones. The script prints CLIPY_X11_TEST_DISPLAY and the other
+      # variables that switch the live X11, capture and mic tests on.
+      - name: Start a virtual display and audio server
+        run: bash scripts/linux-live-test-env.sh >> "$GITHUB_ENV"
+
+      # rust-cache can restore sherpa-onnx's extracted lib folder without its
+      # static libraries; see the script for why that breaks the link.
+      - name: Drop stale sherpa-onnx build output
         working-directory: desktop/src-tauri
-        run: cargo test --locked --lib commands::linux_capture_reports_unsupported_in_the_picker_and_preflight -- --exact
+        run: bash ../scripts/drop-stale-sherpa-onnx.sh
+
+      - name: Rust tests
+        working-directory: desktop/src-tauri
+        run: cargo test --locked --lib
+
+      - name: Validate Clipy Local's AREC (strict)
+        run: |
+          (cd scripts/vendor/arec && sha256sum -c SHA256SUMS)
+          node --test scripts/arec-validator.test.mjs
+
+      - name: Local crates
+        run: |
+          (cd src-tauri/crates/clipy-local-edition && cargo test --locked)
+          (cd src-tauri/crates/clipy-local-meetings && cargo test --locked)
+          (cd src-tauri/crates/clipy-local-moments && cargo test --locked)
+          # With its on-device engine, as the Linux app links it.
+          (cd src-tauri/crates/clipy-local-stt && cargo test --locked)
+
+      - name: Desktop script tests
+        run: node --test scripts/*.test.mjs
 
   desktop-windows:
     name: Clipy Local (Windows)
@@ -287,7 +406,7 @@ jobs:
         with:
           package_json_file: desktop/package.json
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -345,6 +464,19 @@ jobs:
           $line = node scripts/stage-sherpa-onnx.mjs | Where-Object { $_ -like 'SHERPA_ONNX_ARCHIVE_DIR=*' }
           if (-not $line) { throw "stage-sherpa-onnx.mjs did not print SHERPA_ONNX_ARCHIVE_DIR" }
           $line | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Windows keeps the display language and the regional format apart. Run
+      # the tests with German formats under the runner's English display, so
+      # a language read from only one of them fails
+      # (local::tests::system_language_reads_both_...).
+      - name: Use German regional formats with an English display
+        shell: powershell
+        run: |
+          Set-Culture de-DE
+          $format = powershell -NoProfile -Command '(Get-Culture).Name'
+          $display = powershell -NoProfile -Command '(Get-UICulture).Name'
+          "Regional format: $format, display language: $display"
+          if ($format -ne 'de-DE') { throw "The regional format is $format, not de-DE" }
 
       - name: Rust tests
         working-directory: desktop/src-tauri

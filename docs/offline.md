@@ -15,6 +15,10 @@ You can use local transcription without configuring an LLM. Without an LLM provi
 
 A first-time setup requires downloading the CLI, speech engine, transcription model, and (if used) local LLM software and model files.
 
+Install Node.js 18.17 or newer and FFmpeg before going offline. Confirm that
+`ffmpeg -version` works in your terminal, or set `CLIPY_FFMPEG` to the path to
+your FFmpeg executable. FFmpeg is needed to record and process local media.
+
 Install the Clipy CLI:
 
 ```bash
@@ -160,11 +164,14 @@ Environment variables override values stored in the configuration file.
 
 ## 6. Record locally
 
-Once the software and models are prepared, record using:
+Once the software and models are prepared, record with microphone narration:
 
 ```bash
-clipy record --local --max 120
+clipy record --local --mic --max 120
 ```
+
+Omit `--mic` for a recording without microphone audio. To test transcription,
+say a short sentence during the recording.
 
 You can also import a video file:
 
@@ -249,7 +256,8 @@ Before disconnecting from the internet:
 3. Install the speech engine.
 4. Download the local LLM model if using Ollama or LM Studio.
 5. Configure Clipy to use only local providers.
-6. Run `clipy local status` and verify the configuration.
+6. Run `clipy doctor --local` to check the local dependencies, then use
+   `clipy local status` to verify your provider and transcription settings.
 7. Make a test recording while connected, then disconnect and repeat the test.
 
 Initial installation and model downloads require an internet connection. Before going offline, download all required software, speech models, and local LLM models. Test the complete workflow while disconnected from the internet to verify that the required dependencies are available locally.

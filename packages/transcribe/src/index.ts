@@ -20,6 +20,7 @@ import { transcribeElevenLabs } from "./providers/elevenlabs.js";
 import { transcribeGemini } from "./providers/gemini.js";
 import { transcribeOpenAICompatible } from "./providers/openai.js";
 import { transcribeRevAI } from "./providers/revai.js";
+import { transcribeSpeechmatics } from "./providers/speechmatics.js";
 import type { TranscribeOptions, TranscribeResult, TranscriptGap, TranscriptionConfig } from "./types.js";
 
 export type {
@@ -39,7 +40,7 @@ export { ModelNotInstalledError, resolveThreads } from "./local.js";
 export { ProviderError } from "./providers/http.js";
 export { toSrt, toVtt } from "./subtitles.js";
 
-const DIARIZE_PROVIDERS = new Set(["deepgram", "assemblyai", "revai"]);
+const DIARIZE_PROVIDERS = new Set(["deepgram", "assemblyai", "revai", "speechmatics"]);
 
 /** Transcribe a video or audio file. The audio is extracted to a temporary folder that is always removed. */
 export async function transcribe(inputPath: string, config: TranscriptionConfig, options: TranscribeOptions = {}): Promise<TranscribeResult> {
@@ -93,7 +94,7 @@ function wholeFileGap(totalMs: number, reason: string): TranscriptGap[] {
 type EngineKind = Exclude<TranscriptionConfig, { kind: "none" }>["kind"];
 
 /** Every kind runEngine handles. Named in the error when an unknown kind arrives. */
-const ENGINE_KINDS: readonly EngineKind[] = ["local", "openai-compatible", "deepgram", "assemblyai", "elevenlabs", "gemini", "revai"];
+const ENGINE_KINDS: readonly EngineKind[] = ["local", "openai-compatible", "deepgram", "assemblyai", "elevenlabs", "gemini", "revai", "speechmatics"];
 
 function runEngine(input: AudioInput, config: Exclude<TranscriptionConfig, { kind: "none" }>, options: TranscribeOptions): Promise<EngineOutput> {
   switch (config.kind) {
@@ -111,6 +112,8 @@ function runEngine(input: AudioInput, config: Exclude<TranscriptionConfig, { kin
       return transcribeGemini(input, config);
     case "revai":
       return transcribeRevAI(input, { ...config, diarize: options.diarize });
+    case "speechmatics":
+      return transcribeSpeechmatics(input, { ...config, diarize: options.diarize });
     default: {
       const kind = (config as { kind?: unknown }).kind;
       throw new Error(`Unknown transcription kind "${String(kind)}". Available kinds: ${ENGINE_KINDS.join(", ")}`);

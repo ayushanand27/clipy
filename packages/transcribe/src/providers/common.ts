@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { BYTES_PER_SECOND, detectSilences, measureMeanVolume, readWavSlice, silenceThresholds, throwIfAborted, type WavInfo } from "../audio.js";
-import { mergePieces, planChunks, speechSecIn, trimToSpeech, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
+import { mergePieces, planChunks, speechSecIn, speechSpan, type ChunkPlan, type RelativeSegment, type SilenceSpan } from "../chunking.js";
 import type { TranscriptGap, TranscriptSegment } from "../types.js";
 import { ProviderError } from "./http.js";
 
@@ -148,14 +148,20 @@ export function silencesInPiece(silences: SilenceSpan[], p: Pick<ChunkPlan, "ext
  * error that is not a ProviderError, and, with the first error, when every
  * piece that was sent failed.
  *
- * `run` is called once per piece with its audio and length. Its third
- * argument gives that piece's silences (relative to the piece) for engines
- * that return plain text; the silences are only looked for when it is called.
+ * `run` is called once per piece with its audio and length. Its third and fourth
+ * arguments give that piece's silences and strict `noSpeech` spans (relative
+ * to the piece) for engines that return plain text; each is only looked for
+ * when called.
  */
 export async function runInPieces(
   input: AudioInput,
   limits: ChunkLimits,
-  run: (wav: Buffer, durSec: number, silences: () => Promise<SilenceSpan[]>) => Promise<PieceOutput>,
+  run: (
+    wav: Buffer,
+    durSec: number,
+    silences: () => Promise<SilenceSpan[]>,
+    noSpeech: () => Promise<SilenceSpan[] | undefined>,
+  ) => Promise<PieceOutput>,
 ): Promise<{ segments: TranscriptSegment[]; language?: string; gaps: TranscriptGap[] }> {
   const total = input.info.durationSec;
   const silences = total > limits.maxSec ? await input.silences() : [];
@@ -175,7 +181,12 @@ export async function runInPieces(
     const wav =
       plan.length === 1 ? await readFile(input.wavPath) : await readWavSlice(input.wavPath, input.info, p.extractStartSec, p.extractDurSec);
     try {
-      const out = await run(wav, p.extractDurSec, async () => silencesInPiece(await input.silences(), p));
+      const out = await run(
+        wav,
+        p.extractDurSec,
+        async () => silencesInPiece(await input.silences(), p),
+        async () => (input.noSpeech ? silencesInPiece(await input.noSpeech(), p) : undefined),
+      );
       if (out.language !== undefined) {
         languageCounts.set(out.language, (languageCounts.get(out.language) ?? 0) + 1);
       }
@@ -204,11 +215,16 @@ export async function runInPieces(
 }
 
 /** A provider that only returned plain text: one segment over the speech in the piece. */
-export function wholePieceSegment(text: string, durSec: number, silences: SilenceSpan[] = []): RelativeSegment[] {
+export function wholePieceSegment(
+  text: string,
+  durSec: number,
+  silences: SilenceSpan[] = [],
+  noSpeech?: SilenceSpan[],
+): RelativeSegment[] {
   const t = text.trim();
   if (!t) return [];
-  const span = trimToSpeech(silences, 0, durSec);
-  return [{ start: span.startSec, end: Math.max(span.endSec, span.startSec), text: t }];
+  const span = speechSpan(silences, 0, durSec, noSpeech);
+  return span ? [{ start: span.startSec, end: span.endSec, text: t }] : [];
 }
 
 export function finiteNumber(v: unknown): number | undefined {

@@ -24,7 +24,7 @@ import {
 } from "../../lib/bridge";
 import { formatHotkey } from "../../lib/hotkey";
 import { showWhatsNewWindow } from "../../lib/whatsNew";
-import { deviceName, isMacOS, isWindows } from "../../lib/platform";
+import { deviceName, isLinux, isMacOS, isWindows, osName } from "../../lib/platform";
 import { LOCALES, LOCALE_INFO, useLanguageChoice, type LanguageChoice } from "../../lib/i18n";
 import LocalModePanel from "../LocalModePanel";
 import { PlanRow } from "../UpgradePrompt";
@@ -32,15 +32,14 @@ import { LOCAL_EDITION } from "../../lib/edition";
 import { LocalPreferences } from "../../edition-local/LocalPreferences";
 import { CameraLookRows } from "./CameraLookRows";
 import { CameraViewRows } from "./CameraViewRows";
+import { AdvancedTab } from "./AdvancedTab";
 import { ShortcutsEditor } from "./ShortcutsEditor";
-import { TranscriptionDictionary } from "./TranscriptionDictionary";
-import { TranscriptCleanup } from "./TranscriptCleanup";
-import { TranscriptionSettings } from "./TranscriptionSettings";
-import { OwnKeyTranscription } from "./OwnKeyTranscription";
+import { TranscriptionTab } from "./TranscriptionTab";
 import { WindowCaptureChoice } from "./WindowCaptureChoice";
+import { RecordingsLocationRow } from "../RecordingsLocation";
 import { Icon, InlineSelect, PrimaryButton, SectionTitle, SettingRow, Switch, tabKeyTarget, type IconName } from "./ui";
 
-export type SettingsTab = "enhance" | "video" | "transcription" | "preferences" | "shortcuts";
+export type SettingsTab = "enhance" | "video" | "transcription" | "preferences" | "shortcuts" | "advanced";
 
 /**
  * Transcription has its own tab in the official app, Mac and Windows (the
@@ -56,6 +55,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   ...(HAS_TRANSCRIPTION_TAB ? (["transcription"] as const) : []),
   "preferences",
   "shortcuts",
+  "advanced",
 ];
 
 const TAB_ICONS: Record<SettingsTab, IconName> = {
@@ -64,6 +64,7 @@ const TAB_ICONS: Record<SettingsTab, IconName> = {
   transcription: "waveform",
   preferences: "settings",
   shortcuts: "keyboard",
+  advanced: "bug",
 };
 
 /** The last "Check for updates" run from Settings, shown under that row. */
@@ -154,8 +155,8 @@ export interface SettingsSheetProps {
 }
 
 /**
- * Settings in five tabs (four in Clipy Local): Enhance, Video & audio,
- * Transcription, Preferences and Shortcuts, shown in the Settings window
+ * Settings in six tabs (five in Clipy Local): Enhance, Video & audio,
+ * Transcription, Preferences, Shortcuts and Advanced, shown in the Settings window
  * (`routes/SettingsWindow.tsx`) with the tabs as a sidebar. It is the only
  * place Settings appears: every Settings button in the popover opens that
  * window (the popover's compact sheet is gone).
@@ -451,9 +452,10 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 {p.devicesRefreshing ? t("refreshing") : t("refreshDevices")}
               </button>
             </SettingRow>
+            <RecordingsLocationRow />
             <SettingRow
               title={t("setup.title")}
-              subtitle={t("setup.subtitle", { os: isWindows ? "Windows" : "macOS" })}
+              subtitle={t("setup.subtitle", { os: osName })}
             >
               <button type="button" onClick={() => act(p.onSetupGuide)} className="rounded-lg bg-row px-2.5 py-1 text-[12px] font-medium text-ink-text hover:bg-row-hover">
                 {t("setup.open")}
@@ -464,11 +466,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
 
         {tab === "transcription" && HAS_TRANSCRIPTION_TAB && (
           <div key="transcription" className="clipy-fade-in pb-4">
-            <TranscriptionSettings heading={t("transcriptionTab.modelTitle")} />
-            <OwnKeyTranscription />
-            <SectionTitle>{t("transcriptionTab.wordsTitle")}</SectionTitle>
-            <TranscriptCleanup />
-            <TranscriptionDictionary />
+            <TranscriptionTab />
           </div>
         )}
 
@@ -481,6 +479,12 @@ export function SettingsSheet(p: SettingsSheetProps) {
               onChange={onShortcutsChange}
               clipboardHistoryEnabled={clipboardHistory}
             />
+          </div>
+        )}
+
+        {tab === "advanced" && (
+          <div key="advanced" className="clipy-fade-in pb-4">
+            <AdvancedTab />
           </div>
         )}
 
@@ -524,7 +528,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             <SectionTitle>{t("sections.language")}</SectionTitle>
             <SettingRow
               title={t("language.title")}
-              subtitle={t("language.subtitle", { os: isWindows ? "Windows" : "macOS" })}
+              subtitle={t("language.subtitle", { os: osName })}
               trailing={
                 <InlineSelect<string>
                   ariaLabel={t("language.label")}
@@ -548,7 +552,9 @@ export function SettingsSheet(p: SettingsSheetProps) {
                     ? t("launchAtLogin.approval")
                     : loginItem === "unavailable"
                       ? t("launchAtLogin.unavailable")
-                      : t("launchAtLogin.subtitle")
+                      : isLinux
+                        ? t("launchAtLogin.subtitleLinux")
+                        : t("launchAtLogin.subtitle")
                 }
                 trailing={
                   <Switch
@@ -561,11 +567,14 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 }
               />
             )}
-            <SettingRow
-              title={t("showInDock.title")}
-              subtitle={t("showInDock.subtitle")}
-              trailing={<Switch checked={p.showInDock} busy={saving === "dock"} onChange={(v) => void guarded("dock", () => p.onShowInDock(v))} label={t("showInDock.title")} />}
-            />
+            {/* Linux has no Dock, and the setting changes nothing there. */}
+            {!isLinux && (
+              <SettingRow
+                title={t("showInDock.title")}
+                subtitle={t("showInDock.subtitle")}
+                trailing={<Switch checked={p.showInDock} busy={saving === "dock"} onChange={(v) => void guarded("dock", () => p.onShowInDock(v))} label={t("showInDock.title")} />}
+              />
+            )}
             {loginItemError && <p role="alert" className="px-5 pt-2 text-[12px] text-flash-600">{loginItemError}</p>}
 
             <SectionTitle>{t("sections.recording")}</SectionTitle>

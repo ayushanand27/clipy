@@ -26,6 +26,24 @@
       "signedInAs": "已登录：{email}",
       "signOut": "退出登录"
     },
+    "appMenu": {
+      "checkForUpdates": "检查更新…",
+      "checking": "正在检查更新…",
+      "downloading": "正在下载更新…",
+      "downloadingPercent": "正在下载更新… {percent}%",
+      "restartToUpdate": "重启以更新到 {version}…",
+      "upToDateTitle": "已是最新版本",
+      "upToDateBody": "{app} {version} 是最新版本。",
+      "readyTitle": "{app} {version} 已可安装",
+      "readyBody": "重启 {app} 以完成更新。",
+      "restartNow": "立即重启",
+      "later": "稍后",
+      "availableTitle": "{app} {version} 已推出",
+      "availableDuringRecordingBody": "录制结束后会开始下载。",
+      "checkFailedTitle": "无法检查更新",
+      "checkFailedBody": "请检查网络连接后重试。\n\n{error}",
+      "restartFailedTitle": "无法重启以完成更新"
+    },
     "tooltip": {
       "starting": "Clipy，正在开始…",
       "recording": "Clipy，正在录制 {elapsed}",
@@ -37,7 +55,9 @@
       "micSilent": "未检测到麦克风输入。请检查麦克风或选择其他输入设备。",
       "micNotStartedMac": "无法启动麦克风。请检查 macOS 的麦克风权限，或选择其他输入设备。",
       "micNotStartedWindows": "无法启动麦克风。请检查“设置 > 隐私和安全性 > 麦克风”，或选择其他输入设备。",
+      "micNotStartedLinux": "无法启动麦克风。请确认麦克风已连接，且未在声音设置中静音，或选择其他输入设备。",
       "windowsMicStartFailed": "Clipy 无法启动你的麦克风，因此这段录制没有麦克风声音。请打开“设置 > 隐私和安全性 > 麦克风”并允许桌面应用使用麦克风，或选择其他麦克风。",
+      "linuxMicStartFailed": "Clipy 无法启动你的麦克风，因此这段录制没有麦克风声音。请确认麦克风已连接，且未在声音设置中静音，或选择其他麦克风。",
       "micPaused": "麦克风已暂停，{device} 已断开。正在等待它重新连接。",
       "micSwitched": "麦克风已切换到 {device}",
       "recoveryOne": "这台电脑上仍保存着一段未完成的录制。打开 Clipy 即可上传或丢弃。",
@@ -48,6 +68,8 @@
       "talkTitle": "和你的智能体对话",
       "talkStartFailed": "Clipy 无法开始录制：{reason}",
       "talkStopFailed": "Clipy 无法完成这段录制。它保存在本地录制中。",
+      "talkEndingSoon": "仍在录制。本次录制将在 30 秒后自动停止。现在轻按你的说话键即可结束。",
+      "dictateEndingSoon": "仍在聆听。本次听写将在 30 秒后自动停止。现在轻按你的听写键即可结束。",
       "talkNoWords": "没有听到说话，所以没有粘贴任何内容。录制保存在本地录制中。",
       "talkCopiedOnly": "已复制。按 ⌘V 粘贴。在系统设置的隐私与安全性、辅助功能中打开 Clipy，即可自动粘贴。",
       "dictateNoWords": "没有听到说话，所以没有粘贴任何内容。",
@@ -55,7 +77,13 @@
       "dictateFailed": "Clipy 无法把这段听写转成文字，所以没有粘贴任何内容。",
       "dictateInterrupted": "因为开始了录制，听写已停止。没有粘贴任何内容。",
       "dictateNeedsModelWindows": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。",
-      "talkCopiedOnlyWindows": "已复制。按 Ctrl+V 粘贴。"
+      "talkCopiedOnlyWindows": "已复制。按 Ctrl+V 粘贴。",
+      "talkCopiedWhileRecording": "已复制。按 Ctrl+V 粘贴。录制期间你的文字不会显示在屏幕上，已保存在 Clipy 的 Transcribe 中。",
+      "talkKeptWhileRecording": "录制期间你的文字不会显示在屏幕上，已保存在 Clipy 的 Transcribe 中。",
+      "clipboardClosedWhileRecording": "录制期间剪贴板历史保持关闭，这样你复制的内容不会出现在录制中。",
+      "dictateNeedsModelLinux": "听写会在这台电脑上把你说的话转成文字。请在 Clipy 设置的转录中下载转录模型，然后再按住按键。",
+      "updateReady": "Clipy {version} 已下载。退出 Clipy 时会自动安装，也可以在 Clipy 菜单中选择“重启以完成更新”。",
+      "updateReadyRestart": "Clipy {version} 已下载。请在 Clipy 菜单中选择“重启以完成更新”来安装。"
     },
     "windowTitles": {
       "whatsNew": "Clipy 新功能",
@@ -73,7 +101,9 @@
       "saveVideoTitle": "保存视频",
       "exportZipTitle": "将录制导出为 ZIP",
       "videoFilter": "MP4 视频",
-      "zipFilter": "ZIP 压缩包"
+      "zipFilter": "ZIP 压缩包",
+      "saveDocumentTitle": "另存为 Word",
+      "wordFilter": "Word 文档"
     },
     "agentConsent": {
       "title": "Clipy：允许 AI 智能体录制吗？",
@@ -89,6 +119,7 @@
       "offlineRecover": "你已离线。请连接互联网后再次点击“恢复”。",
       "micUnavailable": "麦克风不可用。关闭麦克风即可在没有麦克风的情况下录制。",
       "noScreenFrames": "Clipy 无法捕获你的屏幕，因此录制已停止，没有上传任何内容。请打开“系统设置 > 隐私与安全性 > 录屏”，确认已为 Clipy 开启，然后退出并重新打开 Clipy 再试一次。",
+      "noScreenFramesMacos12": "Clipy 已停止这段录制，没有上传任何内容。Clipy Mac 应用在 macOS 13 (Ventura) 或更新版本上录制屏幕。要录制这台 Mac 的屏幕，请使用 Clipy Chrome 扩展或 clipy.online 上的网页录制器。",
       "noWindowFrames": "Clipy 无法捕获该窗口，因此录制已停止，没有上传任何内容。请确认窗口已打开且未最小化，并且已在“系统设置 > 隐私与安全性 > 录屏”中为 Clipy 开启，然后重试。",
       "unreadableScreenFrames": "Clipy 无法录制屏幕发送的画面，因此录制已停止，没有上传任何内容。请重试，或选择其他显示器或窗口。",
       "updateWindows": "屏幕录制需要 Windows 10 1903 或更高版本。请在“设置 > Windows 更新”中更新 Windows，然后重试。",
@@ -107,15 +138,61 @@
       "micStartFailedWindows": "Clipy 无法启动你的麦克风，因此这段录制没有麦克风声音。请打开“设置 > 隐私和安全性 > 麦克风”，允许桌面应用使用麦克风，或选择其他麦克风。",
       "micSilentWindows": "未检测到麦克风输入。请确认麦克风没有静音，并已在“设置 > 隐私和安全性 > 麦克风”中获得允许，或选择其他输入设备。",
       "micStoppedWindows": "未检测到麦克风输入。你的麦克风已停止发送音频。请确认它已连接，或选择其他输入设备。",
+      "micStartFailedLinux": "Clipy 无法启动你的麦克风，因此这段录制没有麦克风声音。请确认麦克风已连接，且未在声音设置中静音，或选择其他麦克风。",
+      "micSilentLinux": "未检测到麦克风输入。请确认麦克风没有在声音设置中静音，或选择其他输入设备。",
       "talkKeyUnsupported": "请单独使用一个按键：Option、右 Option、Control、Fn、右 Shift 或 F1 到 F20。按住字母键会输入文字，而 Command 会让 Control 无法高亮。",
       "dictationMicUnavailable": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，以及系统设置的隐私与安全性中的麦克风权限。",
       "talkKeyInUse": "这个按键已被另一种录制使用（Option 也包含右 Option）。请换一个按键，或先在那里清除它。",
       "dictationMicUnavailableWindows": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，并确认 Windows 设置的隐私和安全性、麦克风中已开启麦克风访问。",
-      "talkKeyUnsupportedWindows": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Windows 键属于 Win+H 等 Windows 快捷键。"
+      "talkKeyUnsupportedWindows": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Windows 键属于 Win+H 等 Windows 快捷键。",
+      "waylandNoPortalLinux": "Clipy 通过桌面的屏幕共享门户录制 Wayland，而当前会话没有该门户。请安装 xdg-desktop-portal 以及适用于你桌面的后端（xdg-desktop-portal-gnome、-kde、-wlr 或 -hyprland）并重新登录，或在登录界面选择“X11”或“Xorg”会话。",
+      "x11NoDisplayLinux": "Clipy 无法连接到你的 X11 显示器，因此无法录制屏幕。请从你的桌面会话中启动 Clipy（必须设置 DISPLAY），然后重试。",
+      "waylandPickWindowLinux": "在 Wayland 上，窗口需要在系统对话框中选择。请选择“在系统对话框中选择”，然后在那里选取窗口。",
+      "waylandNoAreaLinux": "Wayland 上暂不支持录制屏幕的一部分。请改为录制一个屏幕或窗口。",
+      "displayDisconnectedLinux": "正在录制的显示器已断开连接，因此录制已停止。在此之前的所有内容都已保存。",
+      "x11ServerGoneLinux": "Clipy 与 X11 显示器的连接已断开，因此录制已停止。在此之前的所有内容都已保存。",
+      "screenShareEndedLinux": "屏幕共享已从桌面停止，因此录制已停止。在此之前的所有内容都已保存。",
+      "cameraEndedLinux": "摄像头已停止发送画面，因此录制已停止。在此之前的所有内容都已保存。",
+      "portalNoPictureLinux": "屏幕共享门户已启动，但没有发送任何画面。",
+      "screenShareCancelledLinux": "屏幕共享已在系统对话框中取消。",
+      "portalMissingLinux": "此 Wayland 桌面没有屏幕共享门户。请安装 xdg-desktop-portal 以及适用于你桌面的后端（xdg-desktop-portal-gnome、-kde、-wlr 或 -hyprland），然后注销并重新登录。",
+      "portalNoWindowLinux": "此桌面的屏幕共享门户无法共享单个窗口。请改为录制整个屏幕。",
+      "portalNoScreenLinux": "此桌面的屏幕共享门户无法共享屏幕。",
+      "sharedSourceGoneLinux": "共享的屏幕或窗口已不可用（已关闭、已拔出，或已从桌面停止共享）。",
+      "x11DisplayUnsetLinux": "这是 X11 会话，但未设置 DISPLAY，因此没有可录制的屏幕。请从你的桌面会话中启动 Clipy，而不是从终端或服务中启动。",
+      "noGraphicalSessionLinux": "未找到图形会话（WAYLAND_DISPLAY 和 DISPLAY 均未设置）。请在你的桌面会话中启动 Clipy。",
+      "cameraPermissionLinux": "Clipy 无法打开摄像头。请确认你的用户可以使用视频设备（在大多数系统上为“video”组），然后重试。",
+      "cameraBusyLinux": "摄像头正被另一个应用使用。请在该应用中关闭摄像头，然后重试。",
+      "talkKeyUnsupportedLinux": "请单独使用一个按键：Ctrl、右 Ctrl、右 Shift 或 F1 到 F20。按住字母键会输入文字，松开 Alt 会打开应用的菜单，而 Super 键属于你桌面的快捷键。",
+      "dictationMicUnavailableLinux": "无法打开麦克风。请检查 Clipy 录制设置中选择的麦克风，并确认它未在声音设置中静音。",
+      "localUploadBusyRecording": "请先完成当前录制，再上传这一个。",
+      "localUploadBusyUpload": "另一个上传仍在进行。请等它完成后再试。",
+      "localUploadMissingVideo": "找不到此录制的视频文件，因此没有可上传的内容。",
+      "localUploadNotSealed": "请先停止录制，再上传。",
+      "localUploadSignIn": "登录 Clipy 后即可上传此录制。",
+      "localUploadCancelled": "已取消上传。",
+      "localUploadFailed": "上传未完成。请检查网络连接后重试。",
+      "advancedDuringRecording": "请先结束或取消录制。高级设置从下一次录制开始生效。"
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "在系统对话框中选择"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "开始或停止录制"
+    },
+    "updateBlocked": {
+      "recording": "正在录制。请先停止录制再重启。",
+      "upload": "上传仍在完成中。请稍后再试。",
+      "talkTake": "Clipy 仍在粘贴你说的内容。请稍后再试。",
+      "localProcessing": "本地录制仍在处理中。准备好后再试。",
+      "meetingProcessing": "会议笔记仍在生成中。准备好后再试。",
+      "modelDownload": "转录模型仍在下载中。下载完成后再试。",
+      "noneStaged": "目前还没有可安装的更新。"
     }
   },
   "app": {
     "loading": "正在加载 Clipy…",
+    "computer": "电脑",
     "localEditionMismatch": {
       "title": "此 Clipy Local 构建的版本不匹配",
       "body": "此窗口是为 Clipy Local 构建的，但运行它的是{binary}。请使用 pnpm tauri:build（或 pnpm tauri:dev）重新构建，使两部分使用同一版本。",
@@ -155,10 +232,9 @@
     "delete": "删除",
     "sectionLabel": "本地录制",
     "openingSignIn": "正在打开登录…",
-    "signInToRecord": "登录后即可本地录制",
+    "signInToRecord": "登录以获得分享链接",
     "totalOnDevice": "这台 {device} 上共 {size} · 未保留的内容 {days} 天后清除",
     "totalOnDeviceNever": "这台 {device} 上共 {size} · 不会自动清除",
-    "windowsAudio": "音频会在 Clipy 服务器上转写，随后从服务器删除。视频保留在这台电脑上。",
     "hidePrevious": "隐藏以前的录制",
     "previous": "以前的录制（{count}）",
     "fullApp": {
@@ -182,7 +258,8 @@
       "enhance": "增强",
       "video": "视频和音频",
       "preferences": "偏好设置",
-      "shortcuts": "快捷键"
+      "shortcuts": "快捷键",
+      "advanced": "高级"
     },
     "clipboardSubtitle": {
       "off": "粘贴你之前复制过的任何内容。只保存在这台 {device} 上。",
@@ -283,7 +360,6 @@
     "localEditionInfo": "本地录制及其 AREC 上下文保存在这台 {device} 的 Clipy 文件夹中。除非选择保留，否则会在 {days} 天后删除。",
     "localEditionInfoNever": "本地录制及其 AREC 上下文保存在这台 {device} 的 Clipy 文件夹中，不会自动清除。",
     "localInfoNever": "本地录制及其 AREC 上下文保存在这台 {device} 的 Clipy 文件夹中，不会自动清除。云端录制只在上传完成前保留本地副本。",
-    "localInfoWindows": "Local AI 会在 Clipy 服务器上转写音频，随后从服务器删除；视频始终不会离开这台电脑。",
     "retention": {
       "title": "本地录制保留时间",
       "subtitle": "超过期限且未保留的录制会移到废纸篓。",
@@ -312,6 +388,31 @@
       "title": "语言",
       "subtitle": "菜单、窗口和通知。“系统默认”会跟随你的 {os} 语言。",
       "label": "语言"
+    },
+    "advanced": {
+      "intro": "用于展示 Clipy 本身的问题，例如客服请你这样做时。更改从下一次录制开始生效。",
+      "mode": {
+        "title": "高级模式",
+        "subtitle": "启用下面的选项。关闭时，录制内容中绝不会出现 Clipy 自己的窗口。"
+      },
+      "controls": {
+        "title": "在录制中显示 Clipy 的控件",
+        "subtitle": "录制工具栏、提示和摄像头工具栏会出现在录制内容中。",
+        "linux": "Linux 会录制屏幕上的所有窗口，因此 Clipy 的控件已经出现在你的录制中。"
+      },
+      "clipboard": {
+        "title": "在录制中显示剪贴板选择器",
+        "subtitle": "选择器和你复制的内容会出现在录制中。分享前请先检查录制内容。",
+        "linux": "录制期间可以打开选择器，它和你复制的内容会出现在录制中。分享前请先检查录制内容。"
+      },
+      "overlay": {
+        "title": "在录制中显示调试面板",
+        "subtitle": "在录制区域的上角显示一个小面板，实时显示帧率、音频、上传和内存等录制数据，面板也会一同录入。"
+      },
+      "footer": {
+        "mac": "只录制单个窗口时不会显示它们。请改为录制屏幕或区域。",
+        "other": "开启这些选项录制的内容会注明画面中有 Clipy 的窗口。"
+      }
     }
   },
   "ui": {
@@ -548,6 +649,7 @@
     "camera": {
       "permissionBubble": "摄像头气泡需要摄像头权限。请在“系统设置”中为 Clipy 开启摄像头访问。",
       "noCamera": "未检测到摄像头。请连接摄像头（或打开 MacBook 屏幕）以使用气泡。",
+      "noCameraOnDevice": "未检测到摄像头。请连接摄像头以使用气泡。",
       "failedToStart": "摄像头启动失败：{error}",
       "settingsUnavailable": "摄像头设置不可用：{error}",
       "permissionList": "使用摄像头气泡需要摄像头权限。请在“系统设置”中为 Clipy 开启摄像头访问。",
@@ -643,6 +745,11 @@
     "change": "更改",
     "settings": "设置",
     "noWindows": "没有可见的窗口。请打开一个窗口后重试。",
+    "olderMacos": {
+      "note": "Clipy Mac 应用在 macOS 13 (Ventura) 或更新版本上录制屏幕。在这台 Mac 上，请用 Clipy Chrome 扩展或 clipy.online 上的网页录制器录制。",
+      "noteLocal": "{app} 在 macOS 13 (Ventura) 或更新版本上录制屏幕。",
+      "getExtension": "获取扩展"
+    },
     "videoStays": "视频保留在这台 {device} 上",
     "uploadsWhileRecording": "边录边上传，结束后给你链接",
     "open": "打开",
@@ -684,6 +791,22 @@
       "confirmTitle": "要在此 {device} 上退出登录吗？",
       "confirmBody": "你的录制会保留在你的资料库中。下一位登录的人会录制到自己的账户。",
       "cancel": "取消"
+    },
+    "localPitch": {
+      "notNow": "暂不",
+      "cards": {
+        "shareTrial": {
+          "title": "以链接分享",
+          "body": "登录 Clipy，任何录制都能变成人人可看的链接，观看无需注册。对方的 AI 智能体也能读取同一个链接。",
+          "cta": "开始免费试用",
+          "note": "{days} 天免费试用，无需银行卡。"
+        },
+        "lifetime": {
+          "title": "Clipy Pro，一次付费",
+          "body": "一次付费，所有设备永久使用 Pro。",
+          "cta": "获取终身版"
+        }
+      }
     }
   },
   "notes": {
@@ -861,8 +984,7 @@
       "local_ai": {
         "title": "Local AI",
         "label": "Local AI",
-        "blurbMac": "把录制保存在这台 Mac 上。录制内容留在本地，Clipy 会写出转写和一份你的智能体能读取的 AREC。",
-        "blurbWindows": "把录制保存在这台电脑上。视频从不离开它；音频会在 Clipy 服务器上转写，随后从服务器删除。"
+        "blurbMac": "把录制保存在这台 Mac 上。录制内容留在本地，Clipy 会写出转写和一份你的智能体能读取的 AREC。"
       },
       "agent": {
         "title": "让你的智能体录制",
@@ -1261,5 +1383,65 @@
       "crop": "拖动选出要保留的区域。裁剪会在复制或上传时生效。",
       "cut": "沿行向下或沿列横向拖动，即可剪掉这条区域，并在复制或上传时拼接其余部分。点击某条区域可以改为保留它。"
     }
+  },
+  "cursorTrail": {
+    "offCapture": "此屏幕未在录制。Clipy 正在录制另一台显示器。"
+  },
+  "library": {
+    "generate": {
+      "title": "生成",
+      "subtitle": "把这段录屏变成可以发送的文档。",
+      "types": {
+        "sop": {
+          "label": "SOP",
+          "description": "一份团队无需观看录屏就能照做的标准操作流程，录屏中展示的每一步都配有截图。"
+        },
+        "how_to_guide": {
+          "label": "操作指南",
+          "description": "带截图的分步说明，写给第一次做这件事的人。"
+        },
+        "bug_report": {
+          "label": "缺陷报告",
+          "description": "可直接提交的缺陷报告：哪里出错、复现步骤，以及预期与实际行为的对比。"
+        },
+        "qa_steps": {
+          "label": "QA 步骤",
+          "description": "带编号步骤和每步预期结果的测试计划，测试人员可以直接执行。"
+        },
+        "pr_description": {
+          "label": "PR 描述",
+          "description": "拉取请求描述：改了什么、为什么改，以及录屏如何展示它正常工作。"
+        },
+        "code_doc": {
+          "label": "代码文档",
+          "description": "录屏中展示的代码、系统和行为的技术文档。"
+        }
+      },
+      "generate": "生成{label}",
+      "generating": "正在撰写{label}…",
+      "regenerate": "重新生成",
+      "generatedAt": "生成于 {time}",
+      "copy": "复制文本",
+      "copied": "已复制",
+      "saveWord": "另存为 Word…",
+      "saving": "正在保存…",
+      "savePdf": "另存为 PDF…",
+      "disclosure": "会把转录文本、关键时刻说明和被点击元素的标签发送给 Clipy 来撰写文档。视频和截图保留在这台{device}上，文档保存在录屏旁边。"
+    }
+  },
+  "cloudUpload": {
+    "upload": "上传到 Clipy",
+    "uploading": "正在上传… {percent}%",
+    "uploadingIndeterminate": "正在上传…",
+    "cancel": "取消",
+    "copyLink": "复制链接",
+    "copied": "链接已复制",
+    "open": "在 Clipy 中打开",
+    "openShort": "打开",
+    "uploaded": "已在 Clipy",
+    "notSealed": "录制保存完成后可用。",
+    "hint": "将此录制添加到你的 Clipy 资料库并复制分享链接。此{device}上的副本会保留。",
+    "title": "分享链接",
+    "body": "将此录制连同分享链接添加到你的 Clipy 资料库。任何拿到链接的人无需注册即可观看。Clipy 会生成转写、摘要并挑选关键时刻。视频及其点击和指针数据会发送到 Clipy；此{device}上的副本保持不变。"
   }
 }

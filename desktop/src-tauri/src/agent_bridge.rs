@@ -1,12 +1,27 @@
 //! Agent bridge — lets a LOCAL AI agent (Claude Code in the user's terminal,
 //! via `clipy record --source mac-screen` / `clipy session … `) trigger real
-//! screen recordings through the running Clipy app.
+//! screen recordings through the running Clipy app. On Linux the CLI's name
+//! for the same source is `linux-screen`: the app itself never sees the name,
+//! only the request, so the two differ only in which discovery file the CLI
+//! reads (below). The discovery file and `status` carry `platform`
+//! (`macos`, `windows`, `linux`) so a client can check it reached the app it
+//! meant to.
 //!
 //! Transport: a Unix domain socket or a local Windows named pipe. Protocol: one JSON
 //! request line per connection, one JSON response line back, connection
 //! closes. Discovery: `agent-bridge.json` in the edition's discovery directory,
 //! written atomically with user-only permissions, containing
-//! `{socketPath, token, pid, appVersion, protocolVersion}`.
+//! `{socketPath, token, pid, appVersion, protocolVersion}`. Where that is:
+//! - macOS: `~/Library/Application Support/Clipy Local/agent-bridge.json`,
+//!   socket `~/Library/Application Support/online.clipy.local/agent-bridge.sock`;
+//! - Linux: `$XDG_DATA_HOME/Clipy Local/agent-bridge.json` (`~/.local/share`
+//!   when unset), socket `$XDG_DATA_HOME/online.clipy.local/agent-bridge.sock`;
+//! - Windows: `%APPDATA%\Clipy Local\agent-bridge.json`, a named pipe.
+//!
+//! (`Clipy` in place of `Clipy Local` for the official app.) A request is one
+//! line, `{"token": "<token>", "cmd": "status" | "sources" | "start" | "mark"
+//! | "stop" | "abort", ...}`, and the answer is one line, `{"ok": true,
+//! "data": ...}` or `{"ok": false, "error": {"code", "message"}}`.
 //!
 //! Security model (layered):
 //! - the endpoint and discovery file are 0600 on Unix; on Windows their
@@ -45,7 +60,7 @@ use std::time::Instant;
 use anyhow::{anyhow, Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 #[cfg(any(unix, windows))]
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(unix)]
@@ -86,9 +101,9 @@ const HARD_CAP_SEC: u64 = 1800;
 /// retries the resulting 5xx forever — which would wedge the app in
 /// "uploading" and hang `clipy session stop`. Refuse marks past this at
 /// `mark` time (with a clear error) rather than dying at upload time.
-const MAX_MARKS: usize = 200;
+const MAX_MARKS: usize = crate::local::MAX_AGENT_MARKS;
 /// Max characters per mark. Matches the server's `MAX_NOTE_CHARS = 1000`.
-const MAX_MARK_CHARS: usize = 1000;
+const MAX_MARK_CHARS: usize = crate::local::MAX_AGENT_MARK_CHARS;
 /// How long a Local take's `stop` waits for the take to finish processing
 /// (transcript, moments, frames). Past it the result says so, and the AREC,
 /// already usable while Preparing, keeps updating in place.
@@ -121,7 +136,7 @@ const STOPPED_FROM_APP: &str =
 // Session state (one agent session at a time, guarded by COMMAND_LOCK)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Mark {
     #[serde(rename = "startMs")]
     start_ms: u64,
@@ -150,16 +165,17 @@ static LAST_RESULT: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 static EXTERNAL_STOP: Mutex<Option<String>> = Mutex::new(None);
 static COMMAND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Drop the active agent session IF it belongs to `recording_id`. Called by the
-/// recording controller from EVERY stop/cancel path (human tray/menu clicks and
-/// UI commands included) so a recording the user ends from the app can never
-/// leave a stale `SESSION` behind — which the max-duration watchdog or a later
-/// `clipy session stop` could otherwise use to stop a NEWER, unrelated
-/// recording. A no-op when no session matches (the common case: web/human
-/// recordings, or the agent's own stop path, which already took `SESSION`
-/// before calling the controller). Records an [`EXTERNAL_STOP`] marker so the
-/// agent's next command reports the app-side stop clearly.
-pub fn clear_session_for(recording_id: &str) {
+/// Drop the active agent session if it belongs to `recording_id`. Called by the
+/// recording controller from stop/cancel paths so the watchdog or a later
+/// `clipy session stop` cannot act on a newer, unrelated recording. An app-side
+/// stop commits Local marks before dropping the journal; Cancel discards them.
+/// A no-op when no session matches (including the agent's own stop path, which
+/// already took `SESSION`). Records an [`EXTERNAL_STOP`] marker for the CLI.
+pub fn clear_session_for<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    recording_id: &str,
+    preserve_local_marks: bool,
+) {
     let cleared = {
         let mut guard = SESSION.lock();
         match guard.as_ref() {
@@ -168,13 +184,151 @@ pub fn clear_session_for(recording_id: &str) {
         }
     };
     if let Some(session) = cleared {
-        let _ = std::fs::remove_file(&session.journal_path);
+        if session.mode == RecordingMode::Local && preserve_local_marks {
+            let notes: Vec<crate::local::NarrationNote> = sorted_marks(&session.marks)
+                .into_iter()
+                .map(|mark| crate::local::NarrationNote {
+                    start_ms: mark.start_ms,
+                    text: mark.text,
+                })
+                .collect();
+            match crate::local::directory(app, recording_id)
+                .and_then(|dir| crate::local::save_agent_marks(&dir, &notes))
+            {
+                Ok(()) => {
+                    if let Err(error) = std::fs::remove_file(&session.journal_path) {
+                        tracing::warn!(recording_id, "saved agent marks but could not remove their journal: {error}");
+                    }
+                }
+                Err(error) => tracing::warn!(recording_id, "could not save agent marks while stopping from the app; journal kept for recovery: {error:#}"),
+            }
+        } else {
+            let _ = std::fs::remove_file(&session.journal_path);
+        }
         *EXTERNAL_STOP.lock() = Some(recording_id.to_string());
         tracing::info!(
             recording_id,
             "agent session ended from the app — cleared the bridge session"
         );
     }
+}
+
+/// Write the complete starting note set before the bridge reports the session
+/// as active. Each later `mark` appends and syncs one line.
+fn create_mark_journal(path: &Path, marks: &[Mark]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let result = (|| {
+        for mark in marks {
+            let line = serde_json::to_vec(mark).map_err(std::io::Error::other)?;
+            file.write_all(&line)?;
+            file.write_all(b"\n")?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// Append one complete JSONL record. If writing or syncing fails, roll the
+/// partial append back so a later mark can still be recovered independently.
+fn append_mark_journal(path: &Path, mark: &Mark) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+    let old_len = file.metadata()?.len();
+    let write_result = (|| {
+        let line = serde_json::to_vec(mark).map_err(std::io::Error::other)?;
+        file.write_all(&line)?;
+        file.write_all(b"\n")?;
+        file.sync_data()
+    })();
+    if let Err(error) = write_result {
+        if let Err(rollback_error) = file.set_len(old_len).and_then(|()| file.sync_data()) {
+            tracing::error!("could not roll back a partial agent mark journal append: {rollback_error}");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Replay journals for Local takes before the launch-time library scan marks
+/// interrupted processing as failed. Hosted recordings have no matching
+/// `local-recordings/<uuid>` folder and are deliberately left alone.
+fn recover_local_mark_journals_in(data_dir: &Path) -> anyhow::Result<usize> {
+    recover_local_mark_journals_with_roots(data_dir, &[data_dir.join("local-recordings")])
+}
+
+/// `local_roots`: every folder Local takes were saved to
+/// (`recordings_location.rs`); the journals stay in the app data folder.
+fn recover_local_mark_journals_with_roots(
+    data_dir: &Path,
+    local_roots: &[std::path::PathBuf],
+) -> anyhow::Result<usize> {
+    if !local_roots.iter().any(|root| root.is_dir()) {
+        return Ok(0);
+    }
+    let mut recovered = 0;
+    for entry in std::fs::read_dir(data_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(id) = name
+            .strip_prefix("agent-marks-")
+            .and_then(|name| name.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        let Ok(uuid) = uuid::Uuid::parse_str(id) else {
+            continue;
+        };
+        if uuid.to_string() != id {
+            continue;
+        }
+        let Some(take_dir) = local_roots.iter().map(|root| root.join(id)).find(|take_dir| {
+            std::fs::symlink_metadata(take_dir).is_ok_and(|metadata| metadata.is_dir())
+                && std::fs::symlink_metadata(take_dir.join("status.json"))
+                    .is_ok_and(|metadata| metadata.is_file())
+        }) else {
+            continue;
+        };
+        match crate::local::recover_agent_mark_journal(&take_dir, &entry.path()) {
+            Ok(count) => recovered += count,
+            Err(error) => tracing::warn!(recording_id = id, "agent mark journal recovery skipped: {error:#}"),
+        }
+    }
+    Ok(recovered)
+}
+
+/// Runs before the agent bridge starts listening, so no new session can
+/// have created a journal yet: a session started right at launch can never
+/// have its journal taken for an interrupted take. Only a few small files are
+/// read, so it runs inline; the library sweep that follows stays off the main
+/// thread.
+pub fn recover_local_mark_journals_on_launch<R: tauri::Runtime>(app: &AppHandle<R>) {
+    match app
+        .path()
+        .app_data_dir()
+        .map_err(anyhow::Error::from)
+        .and_then(|data_dir| {
+            recover_local_mark_journals_with_roots(
+                &data_dir,
+                &crate::recordings_location::local_roots(app),
+            )
+        })
+    {
+        Ok(count) if count > 0 => tracing::info!(count, "recovered agent narration marks from interrupted Local takes"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!("agent mark recovery skipped at launch: {error:#}"),
+    }
+    crate::local::sweep_on_launch(app);
 }
 
 /// If a prior [`clear_session_for`] flagged an app-side stop, consume it and
@@ -304,16 +458,32 @@ struct BridgeDiscovery<'a> {
     /// before protocol 4, whose official edition always uploads.
     #[serde(rename = "localTakes")]
     local_takes: bool,
+    /// `std::env::consts::OS` of the app (`macos`, `windows`, `linux`).
+    /// Additive: absent in files from older apps.
+    platform: &'a str,
 }
 
 /// `~/Library/Application Support/Clipy` (`Clipy Local` for the local
-/// edition): the sibling of the app data dir. Derived from `data_dir`'s parent
+/// edition) on macOS, `~/.local/share/Clipy Local` on Linux: the sibling of
+/// the app data dir. Derived from `data_dir`'s parent
 /// rather than `$HOME` so it tracks whatever base Tauri resolved (and stays
-/// correct under a redirected HOME in tests).
+/// correct under a redirected HOME in tests). A local build (Clipy Dev,
+/// `online.clipy.desktop.dev`) writes `Clipy Dev` instead, so it never takes
+/// the CLI away from the installed app; point `CLIPY_BRIDGE_FILE` at it to
+/// drive the dev build.
 fn discovery_dir_path(data_dir: &Path) -> PathBuf {
+    let dev = data_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".dev"));
+    let name = if dev {
+        format!("{DISCOVERY_DIR_NAME} Dev")
+    } else {
+        DISCOVERY_DIR_NAME.to_string()
+    };
     data_dir
         .parent()
-        .map(|base| base.join(DISCOVERY_DIR_NAME))
+        .map(|base| base.join(name))
         .unwrap_or_else(|| data_dir.to_path_buf())
 }
 
@@ -401,6 +571,7 @@ async fn run(app: AppHandle) -> Result<()> {
         protocol_version: PROTOCOL_VERSION,
         edition: EDITION,
         local_takes: true,
+        platform: std::env::consts::OS,
     })?;
     write_discovery_file(&discovery_path, &discovery)?;
     tracing::info!(
@@ -421,9 +592,17 @@ async fn run(app: AppHandle) -> Result<()> {
 #[cfg(unix)]
 fn bind_socket(data_dir: &Path) -> Result<(String, UnixListener)> {
     let socket_path = data_dir.join("agent-bridge.sock");
-    // Stale socket from a crashed previous instance blocks bind — remove it.
-    // (If another live instance holds it, bind() below fails and we disable
-    // the bridge for this instance rather than fighting over the socket.)
+    // A live instance answers on the socket: leave it the bridge and disable
+    // this instance's, rather than unlinking the socket out from under it.
+    // (The single-instance guard usually keeps a second instance from getting
+    // here, but on Linux it fails open without a session bus.)
+    if std::os::unix::net::UnixStream::connect(&socket_path).is_ok() {
+        anyhow::bail!(
+            "another Clipy instance already serves {}",
+            socket_path.display()
+        );
+    }
+    // A stale socket from a crashed previous instance blocks bind — remove it.
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path).context("bind agent-bridge.sock")?;
     {
@@ -535,6 +714,7 @@ fn cmd_status(app: &AppHandle) -> String {
         "protocolVersion": PROTOCOL_VERSION,
         "edition": EDITION,
         "localTakes": true,
+        "platform": std::env::consts::OS,
         "phase": format!("{:?}", dto.phase),
         "signedIn": auth.bearer_token().is_some(),
         "agentSession": session_json,
@@ -658,13 +838,6 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
     let recording_id_str = recording_id.to_string();
     crate::whats_new::mark_tried(app, "agent");
 
-    // Crash-durable mark journal.
-    let journal_path = app
-        .path()
-        .app_data_dir()
-        .map(|d| d.join(format!("agent-marks-{recording_id_str}.jsonl")))
-        .unwrap_or_else(|_| std::env::temp_dir().join("clipy-agent-marks.jsonl"));
-
     let mut marks: Vec<Mark> = Vec::new();
     if let Some(notes) = req.notes {
         for n in notes.into_iter().take(MAX_MARKS) {
@@ -673,6 +846,22 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
                 marks.push(Mark { start_ms: n.start_ms, text });
             }
         }
+    }
+
+    // Persist even the one-shot notes before reporting the session as active.
+    // The recording has already started, so roll it back if the journal cannot
+    // be created; claiming a durable session with an unwritable journal would
+    // silently lose the exact data this file protects.
+    let journal_path = match app.path().app_data_dir() {
+        Ok(dir) => dir.join(format!("agent-marks-{recording_id_str}.jsonl")),
+        Err(error) => {
+            let _ = rec.cancel(app).await;
+            return err_json("mark_journal_failed", &format!("could not locate the agent mark journal: {error}"));
+        }
+    };
+    if let Err(error) = create_mark_journal(&journal_path, &marks) {
+        let _ = rec.cancel(app).await;
+        return err_json("mark_journal_failed", &format!("could not create the agent mark journal: {error}"));
     }
 
     *SESSION.lock() = Some(AgentSession {
@@ -715,12 +904,12 @@ async fn cmd_start(app: &AppHandle, req: BridgeRequest) -> String {
             == Some(watchdog_recording_id.as_str());
         if controller_matches {
             tracing::info!("agent bridge: max duration reached — auto-stopping");
-            let _ = finish_session(&app_for_watchdog, true).await;
+            let _ = finish_session(&app_for_watchdog, &StopCause::MaxDuration).await;
         } else {
             tracing::warn!(
                 "agent bridge: watchdog fired but the app is no longer recording this session — dropping stale session"
             );
-            clear_session_for(&watchdog_recording_id);
+            clear_session_for(&app_for_watchdog, &watchdog_recording_id, true);
         }
     });
 
@@ -785,19 +974,10 @@ fn cmd_mark(req: BridgeRequest) -> String {
         start_ms: session.started.elapsed().as_millis() as u64,
         text: text.chars().take(MAX_MARK_CHARS).collect(),
     };
-    // Journal first (crash durability), then the in-memory list. sync_data
-    // per mark: marks are rare and small; losing the last one to a crash is
-    // exactly what the journal exists to prevent.
-    if let Ok(line) = serde_json::to_string(&mark) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&session.journal_path)
-        {
-            let _ = writeln!(f, "{line}");
-            let _ = f.flush();
-            let _ = f.sync_data();
-        }
+    // Journal first (crash durability), then the in-memory list. A failed
+    // write is reported to the agent and the mark is not acknowledged.
+    if let Err(error) = append_mark_journal(&session.journal_path, &mark) {
+        return err_json("mark_journal_failed", &format!("could not save this mark: {error}"));
     }
     session.marks.push(mark.clone());
     ok_json(serde_json::json!({
@@ -817,7 +997,7 @@ async fn cmd_stop(app: &AppHandle) -> String {
         }
         return err_json("no_session", "no active agent recording session");
     }
-    match finish_session(app, false).await {
+    match finish_session(app, &StopCause::Agent).await {
         Ok(result) => ok_json(result),
         Err(err) => err_json("stop_failed", &format!("{err:#}")),
     }
@@ -840,7 +1020,7 @@ async fn cmd_abort(app: &AppHandle) -> String {
 }
 
 /// Take the active session for stopping. Callers hold COMMAND_LOCK.
-fn take_live_session(app: &AppHandle) -> Result<AgentSession> {
+fn take_live_session<R: Runtime>(app: &AppHandle<R>) -> Result<AgentSession> {
     let session = SESSION
         .lock()
         .take()
@@ -865,12 +1045,70 @@ fn sorted_marks(marks: &[Mark]) -> Vec<Mark> {
     sorted
 }
 
+/// Why an agent session is being stopped.
+enum StopCause {
+    /// The agent's own `stop`.
+    Agent,
+    /// The max-duration watchdog.
+    MaxDuration,
+    /// The recorded source ended by itself (a display unplugged, the screen
+    /// share stopped from the desktop): the user-facing reason.
+    SourceEnded(String),
+}
+
+/// A take whose recorded source ended by itself is stopped here when an
+/// agent session drives it, the way the agent's own `stop` would: the marks,
+/// title and description are saved for local processing, and the agent's
+/// next `stop` gets the take's result with the reason in `sourceEnded`
+/// (instead of `stopped_from_app`, which would be untrue). `false` when no
+/// agent session drives `recording_id`; the caller then stops the take
+/// itself, and also when stopping it here failed, so the caller's own stop
+/// still ends the capture. Only Linux captures report a source ending by
+/// themselves.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) async fn stop_for_source_ended<R: Runtime>(
+    app: &AppHandle<R>,
+    recording_id: &str,
+    reason: &str,
+) -> bool {
+    let ours = || {
+        SESSION
+            .lock()
+            .as_ref()
+            .is_some_and(|s| s.recording_id == recording_id)
+    };
+    // Checked before waiting for COMMAND_LOCK, which an agent's `stop` holds
+    // for as long as local processing takes: a take no agent drives must not
+    // keep recording a dead source until then.
+    if !ours() {
+        return false;
+    }
+    let _guard = COMMAND_LOCK.lock().await;
+    if !ours() {
+        return false;
+    }
+    tracing::info!(
+        recording_id,
+        "agent session's source ended; stopping it for the agent"
+    );
+    match finish_session(app, &StopCause::SourceEnded(reason.to_string())).await {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::error!("stopping an agent take whose source ended failed: {err:#}");
+            false
+        }
+    }
+}
+
 /// Stop the active session: a Local take returns its AREC, an uploading take
 /// its share link. Callers hold COMMAND_LOCK.
-async fn finish_session(app: &AppHandle, auto_stopped: bool) -> Result<serde_json::Value> {
+async fn finish_session<R: Runtime>(
+    app: &AppHandle<R>,
+    cause: &StopCause,
+) -> Result<serde_json::Value> {
     let session = take_live_session(app)?;
     if session.mode == RecordingMode::Local {
-        return finish_local_session(app, session, auto_stopped).await;
+        return finish_local_session(app, session, cause).await;
     }
     {
         // agent_mode never starts anything else in Clipy Local.
@@ -880,11 +1118,12 @@ async fn finish_session(app: &AppHandle, auto_stopped: bool) -> Result<serde_jso
 
 /// A Local take: stop the capture, hand the marks to local processing, and
 /// wait for the take to be processed into its AREC.
-async fn finish_local_session(
-    app: &AppHandle,
+async fn finish_local_session<R: Runtime>(
+    app: &AppHandle<R>,
     session: AgentSession,
-    auto_stopped: bool,
+    cause: &StopCause,
 ) -> Result<serde_json::Value> {
+    let auto_stopped = !matches!(cause, StopCause::Agent);
     let rec = app.state::<RecordingController>();
     let dir = crate::local::directory(app, &session.recording_id)?;
 
@@ -927,7 +1166,7 @@ async fn finish_local_session(
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
-    let result = local_stop_result(
+    let mut result = local_stop_result(
         &session.recording_id,
         &dir,
         crate::local::read_status(&dir).as_ref(),
@@ -935,6 +1174,9 @@ async fn finish_local_session(
         auto_stopped,
         metadata.bytes,
     );
+    if let StopCause::SourceEnded(reason) = cause {
+        result["sourceEnded"] = serde_json::Value::from(reason.as_str());
+    }
     if auto_stopped {
         *LAST_RESULT.lock() = Some(result.clone());
     }
@@ -1044,6 +1286,28 @@ async fn ensure_consent(app: &AppHandle) -> Result<bool> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_bridge_keeps_its_socket_and_a_stale_one_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("agent-bridge.sock");
+        let live = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+
+        let err = bind_socket(dir.path()).expect_err("a live instance owns the socket");
+        assert!(format!("{err:#}").contains("another Clipy instance"), "{err:#}");
+        // The first instance still answers on its socket.
+        let _client = std::os::unix::net::UnixStream::connect(&socket_path)
+            .expect("the live bridge was not unlinked");
+        live.accept().expect("the live bridge still accepts");
+
+        // Once it is gone, the socket file it left behind is stale.
+        drop(live);
+        assert!(socket_path.exists());
+        let (address, _listener) = bind_socket(dir.path()).expect("a stale socket is replaced");
+        assert_eq!(address, socket_path.to_string_lossy());
+        std::os::unix::net::UnixStream::connect(&socket_path).expect("new bridge answers");
+    }
+
     #[test]
     fn a_window_start_says_how_the_window_is_recorded() {
         let window = CaptureSourceDto::Window { id: 7 };
@@ -1103,6 +1367,16 @@ mod tests {
     }
 
     #[test]
+    fn a_dev_build_never_writes_the_installed_apps_discovery_file() {
+        let base = Path::new("/Users/me/Library/Application Support");
+        let expected = if crate::edition::CLOUD { "Clipy Dev" } else { "Clipy Local Dev" };
+        assert_eq!(
+            discovery_dir_path(&base.join("online.clipy.desktop.dev")),
+            base.join(expected)
+        );
+    }
+
+    #[test]
     fn the_windows_pipe_name_is_per_edition_and_launch() {
         assert_eq!(
             pipe_name("cloud", "0123abcd"),
@@ -1142,10 +1416,136 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             edition: EDITION,
             local_takes: true,
+            platform: std::env::consts::OS,
         })
         .expect("serializes");
         assert_eq!(json["localTakes"], true);
+        assert_eq!(json["platform"], std::env::consts::OS);
         assert!(PROTOCOL_VERSION >= 4);
+    }
+
+    /// The CLI's side of the transport, on a real socket: connect, write one
+    /// JSON line, read one back. Covers the 0600 socket, the token check, a
+    /// malformed request and a command reaching the dispatcher, on macOS and
+    /// Linux alike.
+    #[cfg(unix)]
+    #[test]
+    fn the_unix_socket_speaks_one_json_line_each_way_and_checks_the_token() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (address, listener) = bind_socket(dir.path()).unwrap();
+            assert_eq!(Path::new(&address), dir.path().join("agent-bridge.sock"));
+            let mode = std::fs::metadata(&address).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "only this user may connect");
+
+            let server = tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for _ in 0..3 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut cmd = None;
+                    handle_connection(stream, "secret", |req| {
+                        cmd = Some(req.cmd.clone());
+                        async move {
+                            ok_json(serde_json::json!({"cmd": req.cmd, "local": req.local}))
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    seen.push(cmd);
+                }
+                seen
+            });
+
+            let ask = |line: String| {
+                let address = address.clone();
+                async move {
+                    let mut stream = tokio::net::UnixStream::connect(&address).await.unwrap();
+                    stream.write_all(line.as_bytes()).await.unwrap();
+                    stream.write_all(b"\n").await.unwrap();
+                    let mut reply = String::new();
+                    BufReader::new(stream).read_line(&mut reply).await.unwrap();
+                    serde_json::from_str::<serde_json::Value>(&reply).unwrap()
+                }
+            };
+            let reply = ask(r#"{"token":"secret","cmd":"start","local":true}"#.into()).await;
+            assert_eq!(reply["ok"], true);
+            assert_eq!(reply["data"]["cmd"], "start");
+            assert_eq!(reply["data"]["local"], true);
+            let reply = ask(r#"{"token":"wrong","cmd":"stop"}"#.into()).await;
+            assert_eq!(reply["error"]["code"], "unauthorized");
+            let reply = ask("not json".into()).await;
+            assert_eq!(reply["error"]["code"], "bad_request");
+
+            let seen = server.await.unwrap();
+            assert_eq!(seen, vec![Some("start".to_string()), None, None]);
+        });
+    }
+
+    #[test]
+    fn launch_recovery_replays_only_journals_with_a_local_take() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let take_dir = data_dir.path().join("local-recordings").join(&id);
+        std::fs::create_dir_all(&take_dir).unwrap();
+        std::fs::write(take_dir.join("status.json"), b"{}").unwrap();
+        let journal = data_dir.path().join(format!("agent-marks-{id}.jsonl"));
+        let mark = Mark {
+            start_ms: 1_500,
+            text: "Clicked Save".into(),
+        };
+        create_mark_journal(&journal, std::slice::from_ref(&mark)).unwrap();
+
+        assert_eq!(recover_local_mark_journals_in(data_dir.path()).unwrap(), 1);
+        let saved: Vec<crate::local::NarrationNote> = serde_json::from_slice(
+            &std::fs::read(take_dir.join(crate::local::AGENT_MARKS)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved[0].start_ms, mark.start_ms);
+        assert_eq!(saved[0].text, mark.text);
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn launch_recovery_replays_live_marks_appended_after_start() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let take_dir = data_dir.path().join("local-recordings").join(&id);
+        std::fs::create_dir_all(&take_dir).unwrap();
+        std::fs::write(take_dir.join("status.json"), b"{}").unwrap();
+        let journal = data_dir.path().join(format!("agent-marks-{id}.jsonl"));
+        create_mark_journal(&journal, &[]).unwrap();
+        let mark = Mark {
+            start_ms: 2_500,
+            text: "Opened Settings".into(),
+        };
+        append_mark_journal(&journal, &mark).unwrap();
+
+        assert_eq!(recover_local_mark_journals_in(data_dir.path()).unwrap(), 1);
+        let saved: Vec<crate::local::NarrationNote> = serde_json::from_slice(
+            &std::fs::read(take_dir.join(crate::local::AGENT_MARKS)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved[0].start_ms, mark.start_ms);
+        assert_eq!(saved[0].text, mark.text);
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn launch_recovery_leaves_journals_without_local_take_matches() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let journal = data_dir.path().join(format!("agent-marks-{id}.jsonl"));
+        create_mark_journal(&journal, &[]).unwrap();
+
+        assert_eq!(recover_local_mark_journals_in(data_dir.path()).unwrap(), 0);
+        assert!(journal.exists(), "a journal for a non-Local session is not discarded");
     }
 
     fn local_status(stage: &str, message: &str, dir: &Path) -> crate::local::Status {

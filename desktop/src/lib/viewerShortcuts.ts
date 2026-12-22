@@ -15,7 +15,8 @@ export type ViewerShortcutCommand =
   | { type: "seekRelative"; deltaMs: number }
   | { type: "seekMoment"; direction: -1 | 1 }
   | { type: "toggleHelp" }
-  | { type: "closeHelp" };
+  | { type: "closeHelp" }
+  | { type: "consume" };
 
 export interface ShortcutTargetLike {
   tagName?: string;
@@ -31,6 +32,7 @@ export interface ShortcutKeyEventLike {
   ctrlKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;
+  repeat?: boolean;
   defaultPrevented?: boolean;
   target?: unknown;
   getModifierState?: (keyArg: string) => boolean;
@@ -109,7 +111,7 @@ export function resolveViewerShortcut(
 
   if (!hasDisallowedCharacterModifier(event)) {
     if (event.key === "?") {
-      return { type: "toggleHelp" };
+      return event.repeat ? null : { type: "toggleHelp" };
     }
 
     if (event.key === "[") {
@@ -124,7 +126,7 @@ export function resolveViewerShortcut(
   if (hasNonCharacterModifier(event)) return null;
 
   if (event.key === "Escape" && options.helpOpen) {
-    return { type: "closeHelp" };
+    return event.repeat ? null : { type: "closeHelp" };
   }
 
   if (event.key === "ArrowLeft" && !event.shiftKey) {
@@ -137,7 +139,8 @@ export function resolveViewerShortcut(
 
   if ((event.key === " " || event.code === "Space") && !event.shiftKey) {
     if (shouldLetControlHandleSpace(event.target)) return null;
-    return { type: "togglePlay" };
+    // Prevent repeated Space keydown events from toggling playback or scrolling the page.
+    return event.repeat ? { type: "consume" } : { type: "togglePlay" };
   }
 
   return null;

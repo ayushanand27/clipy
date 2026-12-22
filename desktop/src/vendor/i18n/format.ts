@@ -88,6 +88,12 @@ export function formatBytes(locale: Locale, bytes: number): string {
     value /= 1024;
     unit += 1;
   }
+  // Keep the displayed number below the next unit's boundary.
+  const digits = value < 10 && unit > 0 ? 1 : 0;
+  if (unit < units.length - 1 && Math.round(value * 10 ** digits) >= 1024 * 10 ** digits) {
+    value /= 1024;
+    unit += 1;
+  }
   return numberFormat(locale, {
     style: 'unit',
     unit: units[unit],

@@ -137,6 +137,121 @@ pub fn edited_words(snap: &PasteSnapshot, field_now: &str) -> Option<String> {
     (!edited.is_empty() && edited.chars().count() <= limit).then(|| edited.to_string())
 }
 
+/// What the watcher can see of the field without reading its text: its
+/// length and the selection, both in UTF-16 units. `None` where the app
+/// does not report one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldState {
+    pub chars: Option<usize>,
+    pub selection: Option<(usize, usize)>,
+}
+
+/// Polls of no change after an edit before the field is read again.
+pub const SETTLE_POLLS: u32 = 2;
+/// Most readings taken while the user edits one paste.
+pub const MAX_EDIT_READS: usize = 40;
+
+/// Why the watcher should read the field now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The field changed and then stayed still: keep this as the newest
+    /// version of the pasted words.
+    Settled,
+    /// The first change after a settled reading: check that the kept
+    /// version still holds (see `still_holds`), so a fix that was undone
+    /// and sent at once is not learned.
+    Resumed,
+}
+
+/// Decides when to read the field again while the user is still in it.
+///
+/// Chat boxes clear the field when the user presses Enter, so a single
+/// reading on leaving the field finds nothing. Instead, every time the field
+/// changes (its length or selection, which reads no text) and then stays
+/// still for `SETTLE_POLLS` polls, the watcher reads it and keeps the newest
+/// version of the pasted words. Waiting for the pause keeps half-typed words
+/// out of it. The first change after such a reading asks for one more
+/// reading, to check the kept version against.
+#[derive(Debug)]
+pub struct EditWatch {
+    last: FieldState,
+    changed: bool,
+    settled: bool,
+    quiet: u32,
+    reads: usize,
+}
+
+impl EditWatch {
+    /// `initial` is the field as it was at the first reading.
+    pub fn new(initial: FieldState) -> Self {
+        Self {
+            last: initial,
+            changed: false,
+            settled: false,
+            quiet: 0,
+            reads: 0,
+        }
+    }
+
+    /// Feeds one poll. Says when the field should be read now, and why.
+    pub fn observe(&mut self, state: FieldState) -> Option<Reading> {
+        if state != self.last {
+            self.last = state;
+            self.changed = true;
+            self.quiet = 0;
+            if self.settled && self.reads < MAX_EDIT_READS {
+                self.settled = false;
+                self.reads += 1;
+                return Some(Reading::Resumed);
+            }
+            self.settled = false;
+            return None;
+        }
+        if !self.changed || self.reads >= MAX_EDIT_READS {
+            return None;
+        }
+        self.quiet += 1;
+        if self.quiet < SETTLE_POLLS {
+            return None;
+        }
+        self.changed = false;
+        self.settled = true;
+        self.quiet = 0;
+        self.reads += 1;
+        Some(Reading::Settled)
+    }
+}
+
+/// Whether a kept version of the pasted words still stands, given a reading
+/// taken as editing resumed: every correction it holds must still be in that
+/// reading. `check` is `None` when the words could not be found (the anchors
+/// were edited), which counts as not holding. A kept version with no
+/// corrections always holds, since there is nothing to learn from it.
+pub fn still_holds(pasted: &str, kept: &str, check: Option<&str>) -> bool {
+    let kept_pairs = correction_pairs(pasted, kept);
+    if kept_pairs.is_empty() {
+        return true;
+    }
+    let Some(check) = check else {
+        return false;
+    };
+    let now = correction_pairs(pasted, check);
+    kept_pairs.iter().all(|pair| now.contains(pair))
+}
+
+/// Most characters a field can hold and still count as emptied: chat boxes
+/// can keep a lone newline after sending.
+pub const EMPTIED_MAX_CHARS: usize = 1;
+
+/// True when the field was sent or cleared (at most `EMPTIED_MAX_CHARS`
+/// left), so waiting longer cannot find the words. Only an emptied field
+/// counts: a field merely shorter than the paste is usually a correction in
+/// progress (a backspace inside the pasted words), and ending there would
+/// learn a half-typed word.
+pub fn field_emptied(state: FieldState) -> bool {
+    state.chars.is_some_and(|chars| chars <= EMPTIED_MAX_CHARS)
+}
+
 /// A word the user changed: `from` is what was pasted, `to` what they wrote.
 /// When the two differ only in case, `to` is a word to add with no "sounds
 /// like" spelling.
@@ -634,7 +749,8 @@ pub fn learn_now(entries: &[Entry], dismissed: &[String], pairs: &[Pair]) -> (Ve
 
 /// Undo: the dictionary without what `learned` added. A spelling is taken
 /// off its word; a word that was new is removed once it has no spellings
-/// left. Anything else the user changed since is kept.
+/// left and its canonical spelling is unchanged. Anything else the user
+/// changed since is kept.
 pub fn unlearn(entries: &[Entry], learned: &[Learned]) -> Vec<Entry> {
     let mut out = entries.to_vec();
     // Every spelling first, then the new words: one paste can add two
@@ -652,8 +768,9 @@ pub fn unlearn(entries: &[Entry], learned: &[Learned]) -> Vec<Entry> {
         }
     }
     for item in learned.iter().filter(|item| item.new_entry) {
-        let word = item.word.to_lowercase();
-        out.retain(|e| e.word.to_lowercase() != word || !e.sounds_like.is_empty());
+        // Canonical casing controls the correction output. A different spelling
+        // is a user change, even when it identifies the same word ignoring case.
+        out.retain(|e| e.word != item.word || !e.sounds_like.is_empty());
     }
     out
 }
@@ -877,10 +994,10 @@ mod tests {
         assert_eq!(applied[0].sounds_like, vec!["Nemedron".to_string()]);
         assert_eq!(fixes(&applied, "Nemedron").as_deref(), Some("Nemotron"));
         // A spelling the sound-alike pass would not reach is offered too.
-        assert_eq!(fixes(&entries, "Nomatrone"), None);
+        assert_eq!(fixes(&entries, "Nobotrom"), None);
         assert_eq!(
-            suggestion_for(&pair("Nomatrone", "Nemotron"), &entries).map(|s| s.sounds_like),
-            Some(Some("Nomatrone".into()))
+            suggestion_for(&pair("Nobotrom", "Nemotron"), &entries).map(|s| s.sounds_like),
+            Some(Some("Nobotrom".into()))
         );
     }
 
@@ -1112,6 +1229,35 @@ mod tests {
     }
 
     #[test]
+    fn unlearn_preserves_the_word_spelling_the_user_changed_since() {
+        let (after, learned) = learn_now(&[], &[], &[pair("github", "GitHub")]);
+        assert_eq!(after, vec![entry("GitHub", &[])]);
+        assert!(
+            unlearn(&after, &learned).is_empty(),
+            "ordinary Undo still removes its addition"
+        );
+        let edited = rules::clean(vec![entry("GITHUB", &[])]).unwrap();
+        let undone = unlearn(&edited, &learned);
+        assert_eq!(
+            undone, edited,
+            "Undo must retain the user's new canonical spelling"
+        );
+        assert_eq!(fixes(&undone, "github").as_deref(), Some("GITHUB"));
+    }
+
+    #[test]
+    fn unlearn_removes_its_alias_but_keeps_a_changed_canonical_spelling() {
+        let (_, learned) = learn_now(&[], &[], &[pair("clippy", "Clipy")]);
+        for aliases in [vec!["CLIPPY"], vec!["CLIPPY", "klippy"]] {
+            let edited = rules::clean(vec![entry("CLIPY", &aliases)]).unwrap();
+            let undone = unlearn(&edited, &learned);
+            let remaining: Vec<_> = aliases.into_iter().filter(|a| *a != "CLIPPY").collect();
+            assert_eq!(undone, vec![entry("CLIPY", &remaining)]);
+            assert_eq!(fixes(&undone, "clipy").as_deref(), Some("CLIPY"));
+        }
+    }
+
+    #[test]
     fn unlearn_keeps_spellings_the_user_added_since() {
         let (after, learned) = learn_now(&[], &[], &[pair("clippy", "Clipy")]);
         let mut edited = after.clone();
@@ -1157,5 +1303,138 @@ mod tests {
             s("Acmesera", "acme sera")
         ));
         assert_eq!(dismissed, vec![key]);
+    }
+
+    fn state(chars: usize, caret: usize) -> FieldState {
+        FieldState {
+            chars: Some(chars),
+            selection: Some((caret, 0)),
+        }
+    }
+
+    #[test]
+    fn edit_watch_reads_once_the_field_settles_after_a_change() {
+        let mut watch = EditWatch::new(state(40, 40));
+        // Nothing changed: never read.
+        assert_eq!(watch.observe(state(40, 40)), None);
+        assert_eq!(watch.observe(state(40, 40)), None);
+        // Typing: each change restarts the wait.
+        assert_eq!(watch.observe(state(39, 30)), None);
+        assert_eq!(watch.observe(state(40, 31)), None);
+        assert_eq!(watch.observe(state(40, 31)), None);
+        assert_eq!(watch.observe(state(40, 31)), Some(Reading::Settled));
+        // Read once per settled edit, not again while it stays still.
+        assert_eq!(watch.observe(state(40, 31)), None);
+        assert_eq!(watch.observe(state(40, 31)), None);
+        // The first change after it asks for a check, later ones do not.
+        assert_eq!(watch.observe(state(41, 32)), Some(Reading::Resumed));
+        assert_eq!(watch.observe(state(42, 33)), None);
+        assert_eq!(watch.observe(state(42, 33)), None);
+        assert_eq!(watch.observe(state(42, 33)), Some(Reading::Settled));
+    }
+
+    #[test]
+    fn edit_watch_sees_a_same_length_fix_through_the_selection() {
+        // "clipy" to "Clipy": the length ends where it started, the caret
+        // moved, so the field is still read.
+        let mut watch = EditWatch::new(state(40, 40));
+        assert_eq!(watch.observe(state(40, 12)), None);
+        assert_eq!(watch.observe(state(40, 12)), None);
+        assert_eq!(watch.observe(state(40, 12)), Some(Reading::Settled));
+    }
+
+    #[test]
+    fn edit_watch_stops_reading_after_its_limit() {
+        let mut watch = EditWatch::new(state(0, 0));
+        let mut reads = 0;
+        for step in 1..=(MAX_EDIT_READS + 10) {
+            if watch.observe(state(step, step)).is_some() {
+                reads += 1;
+            }
+            for _ in 0..SETTLE_POLLS {
+                if watch.observe(state(step, step)).is_some() {
+                    reads += 1;
+                }
+            }
+        }
+        assert_eq!(reads, MAX_EDIT_READS);
+    }
+
+    #[test]
+    fn edit_watch_never_reads_a_field_that_reports_nothing() {
+        let blind = FieldState {
+            chars: None,
+            selection: None,
+        };
+        let mut watch = EditWatch::new(blind);
+        for _ in 0..10 {
+            assert_eq!(watch.observe(blind), None);
+        }
+    }
+
+    #[test]
+    fn a_sent_message_counts_as_an_emptied_field() {
+        assert!(field_emptied(state(0, 0)));
+        assert!(field_emptied(state(1, 0)));
+        assert!(!field_emptied(state(21, 21)));
+        assert!(!field_emptied(FieldState {
+            chars: None,
+            selection: None
+        }));
+    }
+
+    #[test]
+    fn a_backspace_inside_a_paste_that_fills_the_field_is_not_a_send() {
+        // "Ask clippy to ship it" with the last "y" of "clippy" deleted is
+        // shorter than the paste, but the user is still correcting it.
+        let field = "Ask clippy to ship it";
+        let mut watch = EditWatch::new(state(21, 21));
+        let mid_edit = state(20, 9);
+        assert!(!field_emptied(mid_edit));
+        // Typing on keeps resetting the wait, so the half word is never read.
+        assert_eq!(watch.observe(mid_edit), None);
+        assert_eq!(watch.observe(state(19, 8)), None);
+        assert_eq!(watch.observe(state(20, 9)), None);
+        assert_eq!(watch.observe(state(20, 9)), None);
+        assert_eq!(watch.observe(state(20, 9)), Some(Reading::Settled));
+        let snap = snapshot(field, field, field, None).unwrap();
+        let fixed = edited_words(&snap, "Ask Clipy to ship it").unwrap();
+        assert_eq!(
+            correction_pairs(&snap.words, &fixed),
+            vec![pair("clippy", "Clipy")]
+        );
+    }
+
+    #[test]
+    fn a_fix_read_before_enter_is_learned() {
+        // The chat flow: paste, fix the word, the watcher reads the settled
+        // field, then Enter empties it. The kept reading still has the fix.
+        let field = "Ask clippy to ship it";
+        let snap = snapshot(field, field, field, Some(field.len())).unwrap();
+        let fixed = edited_words(&snap, "Ask Clipy to ship it").unwrap();
+        assert_eq!(edited_words(&snap, ""), None);
+        assert_eq!(
+            correction_pairs(&snap.words, &fixed),
+            vec![pair("clippy", "Clipy")]
+        );
+    }
+
+    #[test]
+    fn an_undone_fix_does_not_hold() {
+        let pasted = "Ask clippy to ship it";
+        let kept = "Ask Clipy to ship it";
+        // Undone, or being retyped: the kept fix is dropped.
+        assert!(!still_holds(pasted, kept, Some("Ask clippy to ship it")));
+        assert!(!still_holds(pasted, kept, Some("Ask Cli to ship it")));
+        // The words could not be found: not trusted either.
+        assert!(!still_holds(pasted, kept, None));
+        // Still there while the user types on: kept.
+        assert!(still_holds(
+            pasted,
+            kept,
+            Some("Ask Clipy to ship it today")
+        ));
+        // Nothing to learn from the kept version: nothing to drop.
+        assert!(still_holds(pasted, pasted, None));
     }
 }

@@ -1,0 +1,91 @@
+# Turns a v<version> tag into the GitHub release for that version of Clipy.
+# The monorepo's Clipy Local sync pushes the tag once that version of the
+# Clipy app is the live stable release, with the version's release notes as
+# the tag message, so releases here keep the app's version numbers. This
+# repository's own token only; every action pinned to a full commit SHA.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Credits everyone whose pull request was merged since the previous
+      # release (CONTRIBUTING.md promises it). Bots and Clipy's own team are
+      # left out. A failure here only drops the credits, never the release.
+      - name: List the contributors since the last release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          : > "$RUNNER_TEMP/contributors.txt"
+          since=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" \
+            --jq '[.[] | select(.draft | not) | select(.tag_name != env.TAG)] | sort_by(.published_at) | last | .published_at // empty')
+          if [ -z "$since" ]; then
+            echo "No earlier release to count from."
+            exit 0
+          fi
+          gh api -X GET search/issues --paginate \
+            -f q="repo:$GITHUB_REPOSITORY is:pr is:merged merged:>=$since" -f per_page=100 \
+            --jq '.items[]
+                  | select(.user.type != "Bot" and (.user.login | endswith("[bot]") | not))
+                  | select(.author_association != "OWNER" and .author_association != "MEMBER")
+                  | .user.login' \
+            | sort -fu > "$RUNNER_TEMP/contributors.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/contributors.txt") contributors since $since"
+
+      - name: Write the release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The checkout leaves a lightweight copy of the tag; fetch the
+          # annotated one, whose message is the release notes.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git tag -l --format='%(contents)' "$TAG" > "$RUNNER_TEMP/whats-new.md"
+          node -e '
+            const fs = require("fs");
+            const [version, whatsNew, template, contributorsFile] = process.argv.slice(1);
+            const notes = fs.readFileSync(whatsNew, "utf8").trim() || "See https://clipy.online/changelog";
+            const logins = fs.existsSync(contributorsFile)
+              ? fs.readFileSync(contributorsFile, "utf8").split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z0-9-]+$/.test(l))
+              : [];
+            const names = logins.map((l) => "@" + l);
+            const list = names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+            const credits = names.length
+              ? "## Thanks\n\nThanks to everyone whose pull requests were merged since the last release: " + list + ".\n\nEvery merged contributor gets a Clipy Open-Source Contributor certificate they can add to LinkedIn: https://clipy.online/contributors"
+              : "";
+            const body = fs.readFileSync(template, "utf8")
+              .replaceAll("{{VERSION}}", version)
+              .replace("{{WHATS_NEW}}", () => notes)
+              .replace("{{CONTRIBUTORS}}", () => credits)
+              .replace(/\n{3,}/g, "\n\n");
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/notes.md", body);
+          ' "${TAG#v}" "$RUNNER_TEMP/whats-new.md" .github/release-notes-template.md "$RUNNER_TEMP/contributors.txt"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Clipy ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --latest
+          else
+            gh release create "$TAG" --title "Clipy ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --latest --verify-tag
+          fi

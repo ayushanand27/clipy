@@ -16,6 +16,7 @@ compile_error!(
 );
 
 mod api_error;
+mod app_menu;
 // Local edition: small stand-ins in `edition_local/` that expose only what
 // shared code names (no account, no plan, no upload).
 #[path = "edition_local/auth.rs"]
@@ -67,12 +68,25 @@ mod types;
 // `windows-capture`; system audio loopback runs through cpal's WASAPI
 // backend. Mic capture is already cross-platform via cpal.
 mod capture;
+// X11 display and window discovery for Clipy Local on Linux (#727).
+#[cfg(target_os = "linux")]
+mod linux_x11;
+// `.arec` files the Linux file manager hands over in argv (#727).
+#[cfg(target_os = "linux")]
+mod launch_args;
+// Loopback HTTP for the library and viewer players: WebKitGTK cannot play
+// `asset://` URLs (#727).
+#[cfg(target_os = "linux")]
+mod local_media;
 // Windows only (the tests run everywhere): when hiding an overlay from
 // capture would draw it as a black box instead.
 #[cfg(any(target_os = "windows", test))]
 mod capture_exclusion;
+mod capture_visibility;
+mod debug_overlay;
 mod denoise;
 mod encoder;
+mod encoder_guard;
 mod recording;
 mod recording_health;
 mod recording_intent;
@@ -82,6 +96,8 @@ mod camera_effects;
 #[cfg(target_os = "macos")]
 mod camera_preview_ws;
 mod recorder_actions;
+// Start, stop and discard sounds for talk and dictation takes.
+mod sound_cue;
 mod window_picker;
 mod thumbnails;
 #[cfg(target_os = "windows")]
@@ -92,6 +108,8 @@ mod webview_scale;
 #[path = "edition_local/upload.rs"]
 mod upload;
 mod recording_files;
+// Where recordings are saved (Settings, Video & audio, Save recordings to).
+mod recordings_location;
 mod local;
 // Meeting notes: the call's two tracks, who said what, and notes from the
 // user's own model provider.
@@ -109,18 +127,34 @@ mod pointer;
 // Talk to your agent: hold a key, talk and point, let go, and the words and
 // the Local AREC path are pasted where you were typing.
 mod talk;
+// Esc belongs to Clipy while a Talk take or the window picker is listening
+// for it, so the app in front never sees it.
+mod esc_swallow;
 // Dictation for the Dictate key: the microphone only, no recording.
 mod dictation;
+// Dictation streamed to Clipy cloud while the key is held (Mac, Windows,
+// Linux).
+mod cloud_stream;
 
 // Settings → Transcription: Apple Speech or a downloaded open-source model.
 mod transcription_models;
+// Where speech models download from (Clipy's CDN first) and which ones
+// Settings lists, read from Clipy at launch.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod model_catalog;
+// Keeps that model loaded for someone who dictates, and loads it again
+// after launch and wake.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod model_keep_warm;
+// Per-version changes to stored settings, applied once at launch.
+mod settings_migrations;
 // Which model is the default (by hardware on the Mac, by language on
-// Windows) and which others Settings lists; pure, std only.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+// Windows and Linux) and which others Settings lists; pure, std only.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod transcription_choice;
 // When the default model downloads by itself (macOS only; Windows uses its
 // install and remove rules); pure, std only.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod model_auto_download;
 // Parakeet on the Neural Engine (FluidAudio), the recommended model: a dylib
 // opened at runtime on macOS 14+ when the build includes it.
@@ -134,6 +168,11 @@ mod fluidaudio_paths;
 mod transcription_dictionary;
 // Local transcript cleanup: model noise always, filler words when turned on.
 mod transcript_cleanup;
+// Dictation styles (Default, Formal, Casual...): the finished words
+// rewritten in a tone through Clipy before the paste.
+mod dictation_style;
+// Settings → Transcription → Dictation language: what Clipy cloud listens for.
+mod dictation_language;
 // Talk to your agent: pause music while a take runs (opt in, macOS).
 mod media_pause;
 
@@ -149,6 +188,124 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_store::StoreExt;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
+/// The record hotkey: start the source picker when idle, stop a running take.
+/// Shared by the global-shortcut plugin and, on Wayland, the GlobalShortcuts
+/// portal (`spawn_wayland_portal_hotkey`).
+fn toggle_recording_from_hotkey(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let rec = app.state::<recording::RecordingController>();
+        let phase = rec.dto().phase;
+        match phase {
+            crate::types::RecordingPhase::Idle => {
+                if !edition::can_start_recording(&app) {
+                    tray::show_main(&app);
+                    return;
+                }
+                tray::request_source_picker(&app).await;
+            }
+            crate::types::RecordingPhase::Recording | crate::types::RecordingPhase::Paused => {
+                if let Err(err) = rec.stop(&app).await {
+                    tracing::warn!("hotkey stop failed: {err:#}");
+                }
+            }
+            // Other phases (countdown / stopping / uploading) — ignore
+            // the toggle; user shouldn't be able to interrupt those
+            // mid-flight via a global hotkey.
+            _ => {}
+        }
+    });
+}
+
+/// On Wayland the global-shortcut plugin (X11 key grabs) sees only XWayland
+/// windows, so the record hotkey is bound through the desktop's
+/// GlobalShortcuts portal instead, where there is one (GNOME 48+, KDE).
+/// Elsewhere the tray menu's record entry is the way in. The portal may ask
+/// the user to confirm, and the user may pick another key in the desktop's
+/// settings; either way presses arrive here. Runs on its own thread for the
+/// app's lifetime, holding the binding, and binds again with the new key when
+/// Settings changes the hotkey (`rebind_wayland_portal_hotkey`).
+#[cfg(target_os = "linux")]
+fn spawn_wayland_portal_hotkey(app: tauri::AppHandle, accelerator: String) {
+    use crate::capture::linux_global_shortcuts::{
+        global_shortcuts_available, PortalShortcut, ShortcutEvent,
+    };
+    use std::sync::mpsc::RecvTimeoutError;
+    if crate::capture::linux::backend() != crate::capture::linux::Backend::Wayland {
+        return;
+    }
+    let (rebind_tx, rebind_rx) = std::sync::mpsc::channel::<String>();
+    *WAYLAND_PORTAL_REBIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rebind_tx);
+    let spawned = std::thread::Builder::new()
+        .name("clipy-portal-hotkey".into())
+        .spawn(move || {
+            if !global_shortcuts_available() {
+                tracing::info!("no GlobalShortcuts portal: record from the tray menu");
+                return;
+            }
+            let mut accelerator = accelerator;
+            loop {
+                // What the desktop's shortcut dialog and settings show for it.
+                let description = crate::i18n::t("shortcuts.toggleRecordingLinux");
+                let bound = PortalShortcut::bind("toggle-recording", &description, &accelerator);
+                // Until the binding ends or Settings picks another key.
+                let next = match bound {
+                    Ok((binding, events)) => loop {
+                        match events.recv_timeout(std::time::Duration::from_millis(250)) {
+                            Ok(ShortcutEvent::Activated) => {
+                                toggle_recording_from_hotkey(app.clone())
+                            }
+                            Ok(ShortcutEvent::Deactivated) | Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => {
+                                tracing::warn!("portal hotkey session ended");
+                                drop(binding);
+                                break rebind_rx.recv().ok();
+                            }
+                        }
+                        let newest = rebind_rx.try_iter().last();
+                        if newest.as_ref().is_some_and(|key| *key != accelerator) {
+                            // Close this session before opening the next.
+                            drop(binding);
+                            break newest;
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!("portal hotkey not bound: {err}");
+                        rebind_rx.recv().ok()
+                    }
+                };
+                match next {
+                    Some(key) => accelerator = key,
+                    None => return,
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!("portal hotkey thread: {err}");
+    }
+}
+
+/// Where Settings sends a new record hotkey for the Wayland portal binding;
+/// `None` off Wayland.
+#[cfg(target_os = "linux")]
+static WAYLAND_PORTAL_REBIND: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> =
+    std::sync::Mutex::new(None);
+
+/// Binds the Wayland portal hotkey again with `accelerator`, after Settings
+/// changed it. The desktop may keep a key the user chose in its own settings;
+/// the new key is only its suggestion, as at the first bind.
+#[cfg(target_os = "linux")]
+pub(crate) fn rebind_wayland_portal_hotkey(accelerator: &str) {
+    if let Some(tx) = WAYLAND_PORTAL_REBIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tx.send(accelerator.to_owned());
+    }
+}
+
 /// Describe a missing native operation in the error returned to the webview.
 fn unsupported_on_this_platform(operation: &str) -> String {
     let platform = if cfg!(target_os = "linux") {
@@ -157,6 +314,42 @@ fn unsupported_on_this_platform(operation: &str) -> String {
         std::env::consts::OS
     };
     format!("{operation} is not supported on {platform} yet.")
+}
+
+/// The desktop session for the Linux setup step: "x11", "wayland" or
+/// "unknown". Wayland changes what setup says (the desktop asks to share the
+/// screen on every take), not what it requires.
+#[tauri::command]
+fn get_desktop_session() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        desktop_session_kind(&linux_x11::session_type())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "unknown"
+    }
+}
+
+/// `XDG_SESSION_TYPE` as setup names it; "tty", "mir" and unset are unknown.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_session_kind(session_type: &str) -> &'static str {
+    match session_type {
+        "x11" => "x11",
+        "wayland" => "wayland",
+        _ => "unknown",
+    }
+}
+
+/// Whether this Linux build must register `clipy-local://` itself. A deb or
+/// rpm install declares the scheme in its packaged `.desktop` entry, so
+/// writing a second handler into `~/.local/share/applications` on every launch
+/// would only add a duplicate. An AppImage, or a binary run from a build
+/// folder, has no installed entry, and registering at runtime is the only way
+/// its links open.
+#[cfg(any(target_os = "linux", test))]
+fn linux_registers_scheme_at_runtime(appimage: bool, executable: &std::path::Path) -> bool {
+    appimage || !(executable.starts_with("/usr/") || executable.starts_with("/opt/"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -186,6 +379,17 @@ pub fn run() {
         // instead of starting a duplicate that holds an empty pending map.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             tracing::info!("second instance args: {:?}", args);
+            // Linux: a file opened from the file manager while Clipy runs
+            // arrives here too (`Exec=clipy-local %U`). Open its viewer
+            // instead of the popover.
+            #[cfg(target_os = "linux")]
+            if launch_args::open_recordings(
+                app,
+                args.get(1..).unwrap_or_default(),
+                std::path::Path::new(&_cwd),
+            ) {
+                return;
+            }
             // On Windows/Linux a clipy:// URL arrives as an argv entry. The
             // single-instance "deep-link" feature already hands those args to
             // the deep-link plugin, which fires the `on_open_url` handler
@@ -249,36 +453,18 @@ pub fn run() {
                         return;
                     }
                     if recorder_actions::handle(app, shortcut) { return; }
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let rec = app.state::<recording::RecordingController>();
-                        let phase = rec.dto().phase;
-                        match phase {
-                            crate::types::RecordingPhase::Idle => {
-                                if !edition::can_start_recording(&app) {
-                                    tray::show_main(&app);
-                                    return;
-                                }
-                                tray::request_source_picker(&app).await;
-                            }
-                            crate::types::RecordingPhase::Recording
-                            | crate::types::RecordingPhase::Paused => {
-                                if let Err(err) = rec.stop(&app).await {
-                                    tracing::warn!("hotkey stop failed: {err:#}");
-                                }
-                            }
-                            // Other phases (countdown / stopping / uploading) — ignore
-                            // the toggle; user shouldn't be able to interrupt those
-                            // mid-flight via a global hotkey.
-                            _ => {}
-                        }
-                    });
+                    toggle_recording_from_hotkey(app.clone());
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
             commands::ping,
+            get_desktop_session,
+            #[cfg(target_os = "linux")]
+            local_media::local_media_url,
             edition::get_edition,
+            edition::set_guest_mode,
+            edition::get_distribution,
             annotation::get_annotation_color,
             annotation::set_annotation_color,
             annotation::clear_annotations,
@@ -313,11 +499,11 @@ pub fn run() {
             dictation_history::copy_dictation,
             dictation_history::delete_dictation,
             dictation_history::clear_dictation_history,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::get_paste_fallback,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::copy_paste_fallback,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             paste_fallback::close_paste_fallback,
             #[cfg(target_os = "macos")]
             learned_toast::get_learned_toast,
@@ -352,6 +538,10 @@ pub fn run() {
             transcription_dictionary::dismiss_transcription_suggestion,
             transcript_cleanup::get_transcript_cleanup,
             transcript_cleanup::set_transcript_cleanup,
+            dictation_style::get_dictation_style,
+            dictation_style::set_dictation_style,
+            dictation_language::get_dictation_language,
+            dictation_language::set_dictation_language,
             clipboard_history::get_clipboard_key_clash,
             clipboard_history::set_clipboard_history_enabled,
             notes_window::hide_notes_window,
@@ -391,6 +581,8 @@ pub fn run() {
             commands::get_cursor_trail_enabled,
             commands::get_cursor_trail_available,
             commands::update_show_recording_controls,
+            capture_visibility::get_advanced_settings,
+            capture_visibility::set_advanced_settings,
             commands::list_capture_sources,
             commands::get_source_thumbnail,
             commands::list_audio_input_devices,
@@ -403,10 +595,14 @@ pub fn run() {
             local::retry_local_recording,
             local::open_local_recording,
             local::open_local_recordings_folder,
+            recordings_location::get_recordings_location,
+            recordings_location::set_recordings_location,
+            recordings_location::open_recordings_location,
             local::viewer::read_local_recording,
             local::viewer::show_local_viewer,
             local::viewer::reveal_local_recording_file,
             local::library::list_local_library,
+            local::library::search_local_library,
             local::library::show_local_library,
             local::library::save_local_recording_video,
             local::library::export_local_recording_zip,
@@ -455,6 +651,7 @@ pub fn run() {
             commands::cancel_area_select,
             commands::report_webview_error,
             commands::get_app_settings,
+            commands::mac_app_records_screen,
             login_item::get_login_item_status,
             login_item::set_launch_at_login,
             commands::get_recording_settings,
@@ -469,6 +666,11 @@ pub fn run() {
             commands::handle_deep_link_url,
         ])
         .setup(|app| {
+            edition::init_deep_link_scheme(&app.config().identifier);
+            // Before anything reads the settings.
+            settings_migrations::run(app.handle());
+            // Before any take can open a video encoder.
+            encoder_guard::init(app.handle());
             let cfg = app.state::<config::Config>().inner().clone();
             let pending_path = app
                 .path()
@@ -485,13 +687,31 @@ pub fn run() {
                 pending_path,
                 session_path,
             ));
+            // Windows draws an undecorated window's native shadow as a hard
+            // 1px frame with its own (aliased) corner clip, around the
+            // rounded card the popover and share window already draw in
+            // CSS. The card reads as pixelated next to it (feedback on
+            // 1.1.85). macOS keeps the native shadow, which follows the
+            // window's alpha mask. Same rule as the notes and clipboard
+            // windows; the config keeps `shadow: true` for macOS.
+            #[cfg(target_os = "windows")]
+            for label in ["main", "share"] {
+                if let Some(window) = app.get_webview_window(label) {
+                    if let Err(error) = window.set_shadow(false) {
+                        tracing::warn!("could not turn off the {label} window shadow: {error}");
+                    }
+                }
+            }
             // The camera hover pill is shown and hidden from the native
             // pointer position, not from webview hover events.
             webcam_controls::ensure_running(app.handle());
             // RecordingController and LocalState are managed on the builder.
-            // Expire stale local recordings once per launch, not only while the
-            // Local panel happens to be open.
-            local::sweep_on_launch(app.handle());
+            // Recover interrupted agent notes before the launch-time Local
+            // recording sweep marks interrupted processing as failed.
+            // A save location the user chose is outside the bundled asset
+            // scope; allow it (and earlier ones) for the webview.
+            recordings_location::allow_in_asset_scope(app.handle());
+            agent_bridge::recover_local_mark_journals_on_launch(app.handle());
             // Agent bridge (UDS control surface for @clipy/cli). Spawned
             // after RecordingController + AuthState are managed — the
             // bridge resolves both from the app handle per request.
@@ -531,6 +751,15 @@ pub fn run() {
             // Before the tray: its first menu is built in the saved language.
             i18n::load_persisted(app.handle());
             tray::init(app.handle())?;
+            // After the tray: its menu handler dispatches the app menu's
+            // items too. A failure keeps Tauri's default menu.
+            #[cfg(target_os = "macos")]
+            if let Err(err) = app_menu::install(app.handle()) {
+                tracing::warn!("app menu setup failed: {err:#}");
+            }
+            // Before any window that Settings → Advanced can put into a
+            // recording sets its capture sharing.
+            capture_visibility::load(app.handle());
             recording_controls::init(app.handle())?;
             window_picker::init(app.handle());
             commands::load_webcam_window_frames(app.handle());
@@ -585,14 +814,23 @@ pub fn run() {
             if let Err(err) = app.global_shortcut().register(toggle_shortcut) {
                 tracing::warn!("failed to register global hotkey (may be in use): {err:#}");
             }
+            #[cfg(target_os = "linux")]
+            spawn_wayland_portal_hotkey(app.handle().clone(), saved_hotkey.clone());
 
             clipboard_history::init(app.handle());
             dictation_history::init(app.handle());
+            // For someone who dictates (read from the history just loaded):
+            // keeps the model loaded and loads it a few seconds after launch
+            // and after wake (VoiceInk's pattern).
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            model_keep_warm::spawn(app.handle().clone());
             whats_new::init(app.handle());
             pointer::init(app.handle());
             talk::init(app.handle());
             transcription_dictionary::init(app.handle());
             transcript_cleanup::init(app.handle());
+            dictation_style::init(app.handle());
+            dictation_language::init(app.handle());
             recorder_actions::init(app.handle(), &saved_hotkey);
 
             // Register clipy:// with the OS at runtime.
@@ -601,8 +839,17 @@ pub fn run() {
             // a full install (LaunchServices doesn't auto-scan the temp bundle).
             // On Windows / Linux: this is the only registration mechanism.
             // Non-fatal — log and continue if registration fails.
-            if let Err(e) = app.deep_link().register(edition::DEEP_LINK_SCHEME) {
-                tracing::warn!("deep link registration failed (non-fatal): {e:#}");
+            #[cfg(target_os = "linux")]
+            let register_scheme = linux_registers_scheme_at_runtime(
+                app.env().appimage.is_some(),
+                &std::env::current_exe().unwrap_or_default(),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let register_scheme = true;
+            if register_scheme {
+                if let Err(e) = app.deep_link().register(edition::deep_link_scheme()) {
+                    tracing::warn!("deep link registration failed (non-fatal): {e:#}");
+                }
             }
 
             let handle = app.handle().clone();
@@ -623,6 +870,28 @@ pub fn run() {
                     });
                 }
             });
+
+            // Linux: the deep-link plugin reads a first launch's argv while
+            // it initialises, before the handler above exists, so a
+            // `clipy-local://` link that started Clipy would be dropped. It
+            // keeps the link as the "current" one; dispatch it now. A
+            // double-clicked `.arec` that started Clipy is in argv as well.
+            #[cfg(target_os = "linux")]
+            {
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls {
+                        let handle = app.handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = edition::dispatch_deep_link(&handle, &url).await {
+                                tracing::error!("launch deep link failed: {err:#}");
+                            }
+                        });
+                    }
+                }
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let cwd = std::env::current_dir().unwrap_or_default();
+                launch_args::open_recordings(app.handle(), &args, &cwd);
+            }
 
             // Menu-bar app: main window is hidden on first launch. Show it
             // via the tray "Open Clipy" item (or left-click the tray icon).
@@ -664,9 +933,10 @@ pub fn run() {
                 // the setup window instead of a bare popover under an icon
                 // the user has not found yet.
                 let surface = onboarding::on_launch(app.handle());
+                let quiet = false;
                 let show_popover = match surface {
                     onboarding::LaunchSurface::Setup => false,
-                    onboarding::LaunchSurface::Usual => !signed_in,
+                    onboarding::LaunchSurface::Usual => !signed_in && !quiet,
                 };
                 if !show_popover {
                     // Dismiss, not a bare hide: the webview may already have
@@ -707,9 +977,14 @@ pub fn run() {
             // `AppHandle::exit`, which raises ExitRequested just like Cmd-Q.
             // Quitting mid-capture or mid-upload takes the uploader's retry
             // loop down with the process, so this is the last chance to say so.
+            // A clean exit: an encoder still open now did not crash.
+            if let tauri::RunEvent::Exit = event {
+                encoder_guard::clean_exit();
+            }
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
                 if shutdown::report_exit_with_work_in_flight(app, *code) {
                     api.prevent_exit();
+                } else {
                 }
             }
             // macOS sends Reopen when the user clicks the dock icon. We always
@@ -835,13 +1110,49 @@ fn set_recording_controls_visible(app: &tauri::AppHandle, visible: bool) -> anyh
     {
         window.set_visible_on_all_workspaces(true)?;
         if let Ok(ns_window) = window.ns_window() {
-            unsafe { commands::set_window_sharing_none(ns_window) };
+            unsafe {
+                capture_visibility::apply_sharing(ns_window, capture_visibility::Surface::Controls)
+            };
         }
     }
     #[cfg(target_os = "windows")]
-    commands::exclude_window_from_capture(&window);
+    capture_visibility::apply_affinity(&window, capture_visibility::Surface::Controls);
     crate::cursor_track::set_ignore_cursor_events(&window, false)?;
     window.set_always_on_top(true)?;
     window.show()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn setup_names_x11_and_wayland_and_nothing_else() {
+        assert_eq!(desktop_session_kind("x11"), "x11");
+        assert_eq!(desktop_session_kind("wayland"), "wayland");
+        assert_eq!(desktop_session_kind("tty"), "unknown");
+        assert_eq!(desktop_session_kind(""), "unknown");
+    }
+
+    #[test]
+    fn only_unpackaged_linux_builds_register_the_scheme_themselves() {
+        use std::path::Path;
+        // deb and rpm installs carry x-scheme-handler in their .desktop entry.
+        let packaged = [
+            (false, "/usr/bin/clipy-local"),
+            (false, "/opt/clipy/clipy-local"),
+        ];
+        for (appimage, exe) in packaged {
+            assert!(!linux_registers_scheme_at_runtime(appimage, Path::new(exe)));
+        }
+        // An AppImage mounts under /tmp; a dev build runs from target/.
+        let unpackaged = [
+            (true, "/tmp/.mount_x/usr/bin/clipy-local"),
+            (false, "/home/me/clipy/target/debug/clipy-local"),
+        ];
+        for (appimage, exe) in unpackaged {
+            assert!(linux_registers_scheme_at_runtime(appimage, Path::new(exe)));
+        }
+    }
 }

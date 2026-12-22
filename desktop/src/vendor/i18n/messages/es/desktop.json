@@ -26,6 +26,24 @@
       "signedInAs": "Sesión iniciada como {email}",
       "signOut": "Cerrar sesión"
     },
+    "appMenu": {
+      "checkForUpdates": "Buscar actualizaciones…",
+      "checking": "Buscando actualizaciones…",
+      "downloading": "Descargando actualización…",
+      "downloadingPercent": "Descargando actualización… {percent}%",
+      "restartToUpdate": "Reiniciar para actualizar a {version}…",
+      "upToDateTitle": "Tienes la versión más reciente",
+      "upToDateBody": "{app} {version} es la versión más reciente.",
+      "readyTitle": "{app} {version} está listo para instalarse",
+      "readyBody": "Reinicia {app} para terminar la actualización.",
+      "restartNow": "Reiniciar ahora",
+      "later": "Más tarde",
+      "availableTitle": "{app} {version} está disponible",
+      "availableDuringRecordingBody": "Se descargará cuando termine tu grabación.",
+      "checkFailedTitle": "No se pudieron buscar actualizaciones",
+      "checkFailedBody": "Revisa tu conexión a internet e inténtalo de nuevo.\n\n{error}",
+      "restartFailedTitle": "No se pudo reiniciar para actualizar"
+    },
     "tooltip": {
       "starting": "Clipy, iniciando…",
       "recording": "Clipy, grabando {elapsed}",
@@ -37,7 +55,9 @@
       "micSilent": "No se detecta sonido del micrófono. Revisa tu micrófono o elige otra entrada.",
       "micNotStartedMac": "No se pudo iniciar el micrófono. Revisa el permiso de Micrófono de macOS o elige otra entrada.",
       "micNotStartedWindows": "No se pudo iniciar el micrófono. Revisa Configuración > Privacidad y seguridad > Micrófono o elige otra entrada.",
+      "micNotStartedLinux": "No se pudo iniciar el micrófono. Comprueba que haya un micrófono conectado y que no esté silenciado en la configuración de sonido, o elige otra entrada.",
       "windowsMicStartFailed": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Abre Configuración > Privacidad y seguridad > Micrófono y permite que las aplicaciones de escritorio lo usen, o elige otro micrófono.",
+      "linuxMicStartFailed": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Comprueba que haya un micrófono conectado y que no esté silenciado en la configuración de sonido, o elige otro micrófono.",
       "micPaused": "Micrófono en pausa, {device} se desconectó. Esperando a que vuelva.",
       "micSwitched": "Micrófono cambiado a {device}",
       "recoveryOne": "Una grabación sin terminar sigue guardada en este equipo. Abre Clipy para subirla o descartarla.",
@@ -48,6 +68,8 @@
       "talkTitle": "Habla con tu agente",
       "talkStartFailed": "Clipy no pudo empezar a grabar: {reason}",
       "talkStopFailed": "Clipy no pudo terminar esta grabación. Se guarda en Grabaciones locales.",
+      "talkEndingSoon": "Sigue grabando. Esta toma se detiene sola en 30 segundos. Toca tu tecla de hablar para terminarla ahora.",
+      "dictateEndingSoon": "Sigue escuchando. Este dictado se detiene solo en 30 segundos. Toca tu tecla de dictado para terminarlo ahora.",
       "talkNoWords": "No se oyó ninguna voz, así que no se pegó nada. La grabación se guarda en Grabaciones locales.",
       "talkCopiedOnly": "Copiado. Pulsa ⌘V para pegar. Activa Clipy en Ajustes del Sistema, Privacidad y seguridad, Accesibilidad para pegar automáticamente.",
       "dictateNoWords": "No se oyó ninguna voz, así que no se pegó nada.",
@@ -55,7 +77,13 @@
       "dictateFailed": "Clipy no pudo convertir este dictado en texto, así que no se pegó nada.",
       "dictateInterrupted": "El dictado se detuvo porque empezó una grabación. No se pegó nada.",
       "dictateNeedsModelWindows": "Dictar convierte tus palabras en texto en este PC. Descarga el modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla.",
-      "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar."
+      "talkCopiedOnlyWindows": "Copiado. Pulsa Ctrl+V para pegar.",
+      "talkCopiedWhileRecording": "Copiado. Pulsa Ctrl+V para pegar. Tus palabras no se muestran en pantalla mientras grabas y se guardan en Clipy, en Transcribe.",
+      "talkKeptWhileRecording": "Tus palabras no se muestran en pantalla mientras grabas. Se guardan en Clipy, en Transcribe.",
+      "clipboardClosedWhileRecording": "El historial del portapapeles permanece cerrado mientras grabas, para que lo que copiaste quede fuera de la grabación.",
+      "dictateNeedsModelLinux": "Dictar convierte tus palabras en texto en este equipo. Descarga un modelo de transcripción en Ajustes de Clipy, Transcripción y vuelve a mantener pulsada la tecla.",
+      "updateReady": "Clipy {version} ya está descargado. Se instala cuando cierras Clipy, o elige Reiniciar para terminar la actualización en el menú de Clipy.",
+      "updateReadyRestart": "Clipy {version} ya está descargado. Para instalarlo, elige Reiniciar para terminar la actualización en el menú de Clipy."
     },
     "windowTitles": {
       "whatsNew": "Novedades de Clipy",
@@ -73,7 +101,9 @@
       "saveVideoTitle": "Guardar vídeo",
       "exportZipTitle": "Exportar grabación como ZIP",
       "videoFilter": "Vídeo MP4",
-      "zipFilter": "Archivo ZIP"
+      "zipFilter": "Archivo ZIP",
+      "saveDocumentTitle": "Guardar como Word",
+      "wordFilter": "Documento de Word"
     },
     "agentConsent": {
       "title": "Clipy: ¿permitir que agentes de IA graben?",
@@ -89,6 +119,7 @@
       "offlineRecover": "Estás sin conexión. Conéctate a internet y vuelve a usar Recuperar.",
       "micUnavailable": "Micrófono no disponible. Desactiva el Micrófono para grabar sin él.",
       "noScreenFrames": "Clipy no pudo capturar tu pantalla, así que la grabación se detuvo y no se subió nada. Abre Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla, asegúrate de que Clipy esté activado, cierra y vuelve a abrir Clipy, e inténtalo de nuevo.",
+      "noScreenFramesMacos12": "Clipy detuvo esta grabación y no se subió nada. La app de Clipy para Mac graba la pantalla en macOS 13 (Ventura) o posterior. Para grabar la pantalla de este Mac, usa la extensión de Clipy para Chrome o el grabador web en clipy.online.",
       "noWindowFrames": "Clipy no pudo capturar esa ventana, así que la grabación se detuvo y no se subió nada. Asegúrate de que la ventana esté abierta y no minimizada, y de que Clipy esté activado en Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla, e inténtalo de nuevo.",
       "unreadableScreenFrames": "Clipy no pudo grabar lo que envió tu pantalla, así que la grabación se detuvo y no se subió nada. Inténtalo de nuevo o elige otra pantalla o ventana.",
       "updateWindows": "La grabación de pantalla necesita Windows 10 versión 1903 o posterior. Actualiza Windows en Configuración > Windows Update e inténtalo de nuevo.",
@@ -107,15 +138,61 @@
       "micStartFailedWindows": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Abre Configuración > Privacidad y seguridad > Micrófono y permite que las apps de escritorio lo usen, o elige otro micrófono.",
       "micSilentWindows": "No se detecta sonido del micrófono. Comprueba que el micrófono no esté silenciado y que tenga permiso en Configuración > Privacidad y seguridad > Micrófono, o elige otra entrada.",
       "micStoppedWindows": "No se detecta sonido del micrófono. Tu micrófono dejó de enviar audio. Comprueba que esté conectado o elige otra entrada.",
+      "micStartFailedLinux": "Clipy no pudo iniciar tu micrófono, así que esta grabación no tiene audio del micrófono. Comprueba que haya un micrófono conectado y que no esté silenciado en la configuración de sonido, o elige otro micrófono.",
+      "micSilentLinux": "No se detecta sonido del micrófono. Comprueba que el micrófono no esté silenciado en la configuración de sonido, o elige otra entrada.",
       "talkKeyUnsupported": "Usa una sola tecla: Opción, Opción derecha, Control, Fn, Mayúsculas derecha o F1 a F20. Las letras se escribirían mientras las mantienes, y Comando impediría que Control resalte.",
       "dictationMicUnavailable": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y el acceso al Micrófono en Ajustes del Sistema, Privacidad y seguridad.",
       "talkKeyInUse": "Esa tecla ya la usa el otro tipo de grabación (Opción incluye Opción derecha). Elige otra tecla o quítala allí primero.",
       "dictationMicUnavailableWindows": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que el acceso al micrófono esté activado en Configuración de Windows, Privacidad y seguridad, Micrófono.",
-      "talkKeyUnsupportedWindows": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla de Windows es para atajos de Windows como Win+H."
+      "talkKeyUnsupportedWindows": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla de Windows es para atajos de Windows como Win+H.",
+      "waylandNoPortalLinux": "Clipy graba Wayland a través del portal para compartir pantalla del escritorio, y esta sesión no tiene ninguno. Instala xdg-desktop-portal y el backend de tu escritorio (xdg-desktop-portal-gnome, -kde, -wlr o -hyprland) y vuelve a iniciar sesión, o elige una sesión “X11” o “Xorg” en la pantalla de inicio de sesión.",
+      "x11NoDisplayLinux": "Clipy no pudo conectarse a tu pantalla X11, así que no puede grabar la pantalla. Abre Clipy desde tu sesión de escritorio (DISPLAY debe estar definido) e inténtalo de nuevo.",
+      "waylandPickWindowLinux": "En Wayland, las ventanas se eligen en el cuadro de diálogo del sistema. Elige “Elegir en el cuadro de diálogo del sistema” y luego selecciona la ventana allí.",
+      "waylandNoAreaLinux": "Grabar una parte de la pantalla aún no está disponible en Wayland. Graba una pantalla o una ventana en su lugar.",
+      "displayDisconnectedLinux": "La pantalla que se estaba grabando se desconectó, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "x11ServerGoneLinux": "Clipy perdió la conexión con la pantalla X11, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "screenShareEndedLinux": "Se dejó de compartir la pantalla desde el escritorio, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "cameraEndedLinux": "La cámara dejó de enviar imágenes, así que la grabación se detuvo. Todo hasta ese momento queda guardado.",
+      "portalNoPictureLinux": "El portal para compartir pantalla se inició, pero no envió ninguna imagen.",
+      "screenShareCancelledLinux": "Se canceló el uso compartido de la pantalla en el cuadro de diálogo del sistema.",
+      "portalMissingLinux": "Este escritorio Wayland no tiene un portal para compartir pantalla. Instala xdg-desktop-portal y el backend de tu escritorio (xdg-desktop-portal-gnome, -kde, -wlr o -hyprland) y luego cierra sesión y vuelve a iniciarla.",
+      "portalNoWindowLinux": "El portal para compartir pantalla de este escritorio no puede compartir una sola ventana. Graba toda la pantalla en su lugar.",
+      "portalNoScreenLinux": "El portal para compartir pantalla de este escritorio no puede compartir una pantalla.",
+      "sharedSourceGoneLinux": "La pantalla o ventana compartida ya no está disponible (se cerró, se desconectó o se dejó de compartir desde el escritorio).",
+      "x11DisplayUnsetLinux": "Esta es una sesión X11, pero DISPLAY no está definido, así que no hay ninguna pantalla que grabar. Abre Clipy desde tu sesión de escritorio, no desde una terminal o un servicio.",
+      "noGraphicalSessionLinux": "No se encontró ninguna sesión gráfica (no están definidos ni WAYLAND_DISPLAY ni DISPLAY). Abre Clipy desde dentro de tu sesión de escritorio.",
+      "cameraPermissionLinux": "Clipy no puede abrir la cámara. Asegúrate de que tu usuario pueda usar dispositivos de video (en la mayoría de los sistemas, el grupo “video”) e inténtalo de nuevo.",
+      "cameraBusyLinux": "Otra app está usando la cámara. Ciérrala en esa app e inténtalo de nuevo.",
+      "talkKeyUnsupportedLinux": "Usa una sola tecla: Ctrl, Ctrl derecha, Mayús derecha o F1 a F20. Las letras se escribirían mientras las mantienes, Alt abre el menú de la app al soltarla y la tecla Super es para los atajos de tu escritorio.",
+      "dictationMicUnavailableLinux": "No se pudo abrir el micrófono. Revisa el micrófono elegido en los ajustes de grabación de Clipy y que no esté silenciado en la configuración de sonido.",
+      "localUploadBusyRecording": "Termina primero la grabación actual y luego sube esta.",
+      "localUploadBusyUpload": "Otra subida sigue en curso. Inténtalo de nuevo cuando termine.",
+      "localUploadMissingVideo": "Falta el archivo de vídeo de esta grabación, así que no hay nada que subir.",
+      "localUploadNotSealed": "Detén primero la grabación y luego súbela.",
+      "localUploadSignIn": "Inicia sesión en Clipy para subir esta grabación.",
+      "localUploadCancelled": "Subida cancelada.",
+      "localUploadFailed": "La subida no terminó. Comprueba tu conexión e inténtalo de nuevo.",
+      "advancedDuringRecording": "Termina o cancela la grabación primero. Los ajustes avanzados se aplican desde tu próxima grabación."
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "Elegir en el cuadro de diálogo del sistema"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "Iniciar o detener una grabación"
+    },
+    "updateBlocked": {
+      "recording": "Hay una grabación en curso. Detenla antes de reiniciar.",
+      "upload": "Una subida aún se está completando. Inténtalo de nuevo en un momento.",
+      "talkTake": "Clipy aún está pegando lo que dijiste. Inténtalo de nuevo en un momento.",
+      "localProcessing": "Una grabación local aún se está procesando. Inténtalo de nuevo cuando esté lista.",
+      "meetingProcessing": "Las notas de la reunión aún se están escribiendo. Inténtalo de nuevo cuando estén listas.",
+      "modelDownload": "Un modelo de transcripción aún se está descargando. Inténtalo de nuevo cuando termine.",
+      "noneStaged": "Todavía no hay ninguna actualización lista para instalar."
     }
   },
   "app": {
     "loading": "Cargando Clipy…",
+    "computer": "computadora",
     "localEditionMismatch": {
       "title": "Esta compilación de Clipy Local no coincide",
       "body": "La ventana se compiló para Clipy Local, pero la aplicación que la ejecuta es {binary}. Vuelve a compilar con pnpm tauri:build (o pnpm tauri:dev) para que ambas partes sean de la misma edición.",
@@ -155,10 +232,9 @@
     "delete": "Eliminar",
     "sectionLabel": "Grabaciones locales",
     "openingSignIn": "Abriendo el inicio de sesión…",
-    "signInToRecord": "Inicia sesión para grabar localmente",
+    "signInToRecord": "Inicia sesión para tener enlaces para compartir",
     "totalOnDevice": "{size} en esta {device} · se borran a los {days} días si no las conservas",
     "totalOnDeviceNever": "{size} en esta {device} · nunca se borran automáticamente",
-    "windowsAudio": "El audio se transcribe en el servidor de Clipy y luego se borra de allí. El video se queda en esta PC.",
     "hidePrevious": "Ocultar grabaciones anteriores",
     "previous": "Grabaciones anteriores ({count})",
     "fullApp": {
@@ -182,7 +258,8 @@
       "enhance": "Mejorar imagen",
       "video": "Video y audio",
       "preferences": "Preferencias",
-      "shortcuts": "Atajos"
+      "shortcuts": "Atajos",
+      "advanced": "Avanzado"
     },
     "clipboardSubtitle": {
       "off": "Pega cualquier cosa que copiaste antes. Se queda en esta {device}.",
@@ -283,7 +360,6 @@
     "localEditionInfo": "Las grabaciones locales y su contexto AREC se quedan en la carpeta de Clipy en esta {device} y se borran a los {days} días si no las conservas.",
     "localEditionInfoNever": "Las grabaciones locales y su contexto AREC se quedan en la carpeta de Clipy en esta {device} y nunca se borran automáticamente.",
     "localInfoNever": "Las grabaciones locales y su contexto AREC se quedan en la carpeta de Clipy en esta {device} y nunca se borran automáticamente. Las grabaciones en la nube guardan una copia local solo hasta que termina la subida.",
-    "localInfoWindows": "Local AI transcribe el audio en el servidor de Clipy y luego lo borra de allí; el video nunca sale de esta PC.",
     "retention": {
       "title": "Conservar grabaciones locales",
       "subtitle": "Las más antiguas van a la Papelera si no las conservas.",
@@ -312,6 +388,31 @@
       "title": "Idioma",
       "subtitle": "Menús, ventanas y notificaciones. El predeterminado del sistema sigue el idioma de {os}.",
       "label": "Idioma"
+    },
+    "advanced": {
+      "intro": "Para mostrar un problema con Clipy, por ejemplo cuando te lo pide soporte. Los cambios se aplican desde tu próxima grabación.",
+      "mode": {
+        "title": "Modo avanzado",
+        "subtitle": "Activa las opciones de abajo. Si está desactivado, las grabaciones nunca muestran las ventanas de Clipy."
+      },
+      "controls": {
+        "title": "Mostrar los controles de Clipy en las grabaciones",
+        "subtitle": "El panel de grabación, sus consejos y la barra de la cámara aparecen en lo que grabas.",
+        "linux": "Linux graba todas las ventanas en pantalla, así que los controles de Clipy ya aparecen en tus grabaciones."
+      },
+      "clipboard": {
+        "title": "Mostrar el selector del portapapeles en las grabaciones",
+        "subtitle": "El selector y lo que copiaste aparecen en lo que grabas. Revisa la grabación antes de compartirla.",
+        "linux": "El selector puede abrirse durante una grabación y aparece en ella, con lo que copiaste. Revisa la grabación antes de compartirla."
+      },
+      "overlay": {
+        "title": "Mostrar un panel de depuración en las grabaciones",
+        "subtitle": "Un pequeño panel en la esquina superior de lo que grabas muestra datos en vivo de la grabación, como la velocidad de fotogramas, el audio, la subida y la memoria, y queda grabado con ella."
+      },
+      "footer": {
+        "mac": "Una grabación de una sola ventana nunca los muestra. Graba la pantalla o un área.",
+        "other": "Las grabaciones hechas con estas opciones indican que las ventanas de Clipy están en la imagen."
+      }
     }
   },
   "ui": {
@@ -548,6 +649,7 @@
     "camera": {
       "permissionBubble": "La burbuja de cámara necesita permiso de cámara. Activa el acceso a la Cámara para Clipy en Ajustes del Sistema.",
       "noCamera": "No se detectó ninguna cámara. Conecta una cámara (o abre la tapa del MacBook) para usar la burbuja.",
+      "noCameraOnDevice": "No se detectó ninguna cámara. Conecta una cámara para usar la burbuja.",
       "failedToStart": "La cámara no pudo iniciar: {error}",
       "settingsUnavailable": "Ajustes de cámara no disponibles: {error}",
       "permissionList": "Se necesita permiso de cámara para usar la burbuja de cámara. Activa el acceso a la Cámara para Clipy en Ajustes del Sistema.",
@@ -643,6 +745,11 @@
     "change": "Cambiar",
     "settings": "Configuración",
     "noWindows": "No hay ventanas visibles. Abre una ventana e inténtalo de nuevo.",
+    "olderMacos": {
+      "note": "La app de Clipy para Mac graba la pantalla en macOS 13 (Ventura) o posterior. En este Mac, graba con la extensión de Clipy para Chrome o con el grabador web en clipy.online.",
+      "noteLocal": "{app} graba la pantalla en macOS 13 (Ventura) o posterior.",
+      "getExtension": "Obtener la extensión"
+    },
     "videoStays": "El video se queda en esta {device}",
     "uploadsWhileRecording": "Se sube mientras grabas y luego te da un enlace",
     "open": "Abrir",
@@ -684,6 +791,22 @@
       "confirmTitle": "¿Cerrar sesión en este {device}?",
       "confirmBody": "Tus grabaciones se quedan en tu biblioteca. La próxima persona que inicie sesión grabará en su propia cuenta.",
       "cancel": "Cancelar"
+    },
+    "localPitch": {
+      "notNow": "Ahora no",
+      "cards": {
+        "shareTrial": {
+          "title": "Compártelo como enlace",
+          "body": "Inicia sesión en Clipy y cualquier grabación puede convertirse en un enlace que cualquiera puede ver, sin registrarse para verlo. Su agente de IA lee el mismo enlace.",
+          "cta": "Empezar prueba gratis",
+          "note": "Prueba gratis de {days} días, sin tarjeta."
+        },
+        "lifetime": {
+          "title": "Clipy Pro, un solo pago",
+          "body": "Un pago, Pro en todos tus dispositivos para siempre.",
+          "cta": "Obtener de por vida"
+        }
+      }
     }
   },
   "notes": {
@@ -861,8 +984,7 @@
       "local_ai": {
         "title": "Local AI",
         "label": "Local AI",
-        "blurbMac": "Guarda una grabación en esta Mac. Tu grabación se queda en local, y Clipy escribe la transcripción y un AREC que tu agente puede leer.",
-        "blurbWindows": "Guarda una grabación en esta PC. El video nunca sale de ella; el audio se transcribe en el servidor de Clipy y se borra de allí."
+        "blurbMac": "Guarda una grabación en esta Mac. Tu grabación se queda en local, y Clipy escribe la transcripción y un AREC que tu agente puede leer."
       },
       "agent": {
         "title": "Deja que tu agente grabe",
@@ -1261,5 +1383,65 @@
       "crop": "Arrastra el área que quieres conservar. El recorte se aplica al copiar o subir.",
       "cut": "Arrastra hacia abajo por las filas o hacia los lados por las columnas para quitar esa franja y unir el resto al copiar o subir. Haz clic en una franja para conservarla."
     }
+  },
+  "cursorTrail": {
+    "offCapture": "Esta pantalla no se está grabando. Clipy está grabando otra pantalla."
+  },
+  "library": {
+    "generate": {
+      "title": "Generar",
+      "subtitle": "Convierte esta grabación en un documento que puedes enviar.",
+      "types": {
+        "sop": {
+          "label": "POE",
+          "description": "Un procedimiento operativo estándar que tu equipo puede seguir sin ver la grabación, con una captura de pantalla para cada paso que muestra."
+        },
+        "how_to_guide": {
+          "label": "Guía paso a paso",
+          "description": "Un recorrido paso a paso con capturas de pantalla, escrito para alguien que lo hace por primera vez."
+        },
+        "bug_report": {
+          "label": "Informe de error",
+          "description": "Un informe de error listo para registrar: qué falló, cómo reproducirlo y el comportamiento esperado frente al real."
+        },
+        "qa_steps": {
+          "label": "Pasos de QA",
+          "description": "Un plan de pruebas con pasos numerados y el resultado esperado de cada uno, listo para que lo ejecute un tester."
+        },
+        "pr_description": {
+          "label": "Descripción de PR",
+          "description": "Una descripción de pull request: qué cambió, por qué y cómo la grabación muestra que funciona."
+        },
+        "code_doc": {
+          "label": "Documentación de código",
+          "description": "Documentación técnica del código, los sistemas y el comportamiento que muestra la grabación."
+        }
+      },
+      "generate": "Generar {label}",
+      "generating": "Escribiendo tu {label}…",
+      "regenerate": "Volver a generar",
+      "generatedAt": "Generado {time}",
+      "copy": "Copiar texto",
+      "copied": "Copiado",
+      "saveWord": "Guardar como Word…",
+      "saving": "Guardando…",
+      "savePdf": "Guardar como PDF…",
+      "disclosure": "Envía la transcripción, los subtítulos de los momentos clave y las etiquetas de los elementos en los que hiciste clic a Clipy para escribir el documento. El video y las capturas de pantalla se quedan en este {device}, y el documento se guarda junto a la grabación."
+    }
+  },
+  "cloudUpload": {
+    "upload": "Subir a Clipy",
+    "uploading": "Subiendo… {percent} %",
+    "uploadingIndeterminate": "Subiendo…",
+    "cancel": "Cancelar",
+    "copyLink": "Copiar enlace",
+    "copied": "Enlace copiado",
+    "open": "Abrir en Clipy",
+    "openShort": "Abrir",
+    "uploaded": "En Clipy",
+    "notSealed": "Disponible cuando la grabación termine de guardarse.",
+    "hint": "Añade esta grabación a tu biblioteca de Clipy y copia un enlace para compartir. La copia en este {device} se queda.",
+    "title": "Compartir un enlace",
+    "body": "Añade esta grabación a tu biblioteca de Clipy con un enlace para compartir. Cualquiera con el enlace puede verla sin registrarse. Clipy la transcribe, escribe un resumen y elige los momentos clave. El vídeo y sus datos de clics y puntero se envían a Clipy; la copia en este {device} se queda como está."
   }
 }

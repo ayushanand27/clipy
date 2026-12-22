@@ -288,6 +288,10 @@ pub struct VideoOptionsDto {
     /// before this existed read as the default, `Window`.
     #[serde(default)]
     pub window_capture: WindowCaptureModeDto,
+    /// A Show take moves to the display the user points at
+    /// (`capture::display_follow`). Set only by Talk, never saved or sent.
+    #[serde(skip)]
+    pub follow_pointer: bool,
 }
 
 impl Default for VideoOptionsDto {
@@ -297,6 +301,7 @@ impl Default for VideoOptionsDto {
         Self {
             max_height: None,
             window_capture: WindowCaptureModeDto::default(),
+            follow_pointer: false,
         }
     }
 }
@@ -580,6 +585,12 @@ pub struct CaptureSourceMetadataDto {
     /// Absent on other sources and on sidecars written before 2026-10-06.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_capture: Option<WindowCaptureModeDto>,
+    /// Clipy's own windows that Settings → Advanced put into this take
+    /// (`capture_visibility::Surface::name`: `recordingControls`,
+    /// `clipboardPicker`), so a reader knows they are Clipy and not the
+    /// user's screen. Empty, and left out, on an ordinary take.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clipy_ui_recorded: Vec<String>,
 }
 
 impl CaptureSourceMetadataDto {
@@ -618,6 +629,7 @@ impl From<&RecordingSettingsDto> for CaptureSourceMetadataDto {
             window_title: settings.window_title.clone(),
             controlled_evidence: None,
             window_capture: None,
+            clipy_ui_recorded: Vec::new(),
         }
         .normalized()
     }
@@ -667,6 +679,7 @@ fn default_recording_video_options() -> VideoOptionsDto {
         // it in Settings.
         max_height: Some(720),
         window_capture: WindowCaptureModeDto::default(),
+        follow_pointer: false,
     }
 }
 
@@ -895,6 +908,7 @@ mod tests {
             video: VideoOptionsDto {
                 max_height: Some(720),
                 window_capture: WindowCaptureModeDto::Area,
+                follow_pointer: false,
             },
             webcam: WebcamCaptureDto {
                 enabled: true,

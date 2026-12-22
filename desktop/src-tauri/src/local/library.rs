@@ -7,7 +7,8 @@
 //!
 //! The list reuses the panel's sweep (`list_local_recordings`), so expiry and
 //! the interrupted-take rule stay in one place, and adds only what a row
-//! shows. Nothing here uploads anything.
+//! shows. Nothing here uploads anything by itself; Upload to Clipy
+//! (`cloud_upload.rs`, official app only) runs only when the user asks.
 
 use super::export;
 use anyhow::{bail, Context, Result};
@@ -25,6 +26,10 @@ pub const LABEL: &str = "local-library";
 const EVENT_SELECT: &str = "local-library:select";
 /// What a row shows of the transcript: enough for two lines.
 const PREVIEW_CHARS: usize = 180;
+/// What search reads of one recording. A long take's whole transcript fits
+/// (an hour of speech is about 60,000 characters); the cap only keeps one
+/// runaway file from slowing every search.
+const SEARCH_CHARS: usize = 1_000_000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +59,8 @@ pub struct LibraryRow {
     /// A ready take whose transcript can be made again once a setting is
     /// fixed (`Status::transcript_retry`): the page offers Retry.
     transcript_retry: bool,
+    /// Size of `recording.mp4`, for upload progress.
+    video_bytes: u64,
 }
 
 fn read_json(path: &Path) -> Value {
@@ -96,6 +103,85 @@ fn preview(transcript: &Value) -> Option<String> {
     Some(text)
 }
 
+/// Lower case, with curly quotes and every run of white space made plain,
+/// so "don’t" typed on a phone-style keyboard finds "don't". The page's
+/// `normalizeSearch` does the same; keep the two in step.
+fn normalize_search(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for c in word.chars() {
+            match c {
+                '\u{2018}' | '\u{2019}' | '\u{02BC}' => out.push('\''),
+                '\u{201C}' | '\u{201D}' => out.push('"'),
+                _ => out.extend(c.to_lowercase()),
+            }
+        }
+    }
+    out
+}
+
+/// Everything search reads for one recording: its title, the whole
+/// transcript and what each key moment says, normalized.
+fn search_text(dir: &Path) -> String {
+    let mut text = String::new();
+    let mut push = |part: &str| {
+        if text.len() < SEARCH_CHARS && !part.trim().is_empty() {
+            text.push(' ');
+            text.push_str(part);
+        }
+    };
+    if let Some(title) = super::read_agent_details(dir).title {
+        push(&title);
+    }
+    let transcript = read_json(&dir.join("transcript.json"));
+    for segment in transcript["segments"].as_array().into_iter().flatten() {
+        if let Some(part) = segment["text"].as_str() {
+            push(part);
+        }
+    }
+    let frames = read_json(&dir.join("frames.json"));
+    for frame in frames.as_array().into_iter().flatten() {
+        if let Some(reason) = frame["reason"].as_str() {
+            push(reason);
+        }
+    }
+    normalize_search(&text)
+}
+
+/// Every word of the query is somewhere in the text (both normalized).
+/// Which words of the query (by position, counted after `normalize_search`)
+/// the haystack holds. The page joins this with what the row itself shows
+/// (the time and day it is named by), so a query can mix the two.
+fn matched_words(haystack: &str, query: &str) -> Vec<usize> {
+    normalize_search(query)
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .enumerate()
+        .filter(|(_, word)| haystack.contains(word))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+#[cfg(test)]
+fn matches_all_words(haystack: &str, query: &str) -> bool {
+    let count = normalize_search(query)
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .count();
+    count > 0 && matched_words(haystack, query).len() == count
+}
+
+/// One recording the whole-library search found something in: its id and
+/// the positions of the query words it holds.
+#[derive(Serialize)]
+pub struct SearchHit {
+    id: String,
+    words: Vec<usize>,
+}
+
 fn row(status: super::Status) -> LibraryRow {
     let dir = status.directory.clone();
     let frames = read_json(&dir.join("frames.json"));
@@ -124,7 +210,9 @@ fn row(status: super::Status) -> LibraryRow {
         .title
         .map(|t| super::one_line(&t))
         .filter(|t| !t.is_empty());
+    let video_bytes = std::fs::metadata(&video).map(|m| m.len()).unwrap_or(0);
     LibraryRow {
+        video_bytes,
         duration_ms: read_json(&dir.join("metadata.json"))["duration_ms"]
             .as_u64()
             .unwrap_or(0),
@@ -152,6 +240,36 @@ pub async fn list_local_library(app: AppHandle) -> Result<Vec<LibraryRow>, Strin
     // A pass stats every file and the window polls it: off the main thread.
     tauri::async_runtime::spawn_blocking(move || {
         super::sweep(&app).map(|listing| listing.recordings.into_iter().map(row).collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// The recordings whose title, whole transcript or key moments hold any word
+/// of `query`, with which words. The list itself only carries the first words
+/// of each transcript (it is polled), so the page asks here for everything
+/// else and requires every word across both. An empty query matches nothing;
+/// the page shows all rows.
+#[tauri::command]
+pub async fn search_local_library(app: AppHandle, query: String) -> Result<Vec<SearchHit>, String> {
+    if normalize_search(&query).is_empty() {
+        return Ok(Vec::new());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        super::sweep(&app).map(|listing| {
+            listing
+                .recordings
+                .into_iter()
+                .filter_map(|status| {
+                    let words = matched_words(&search_text(&status.directory), &query);
+                    (!words.is_empty()).then_some(SearchHit {
+                        id: status.id,
+                        words,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -233,14 +351,14 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>, id: Option<String>) -> Result
 /// Stop has sealed the video: `capture.json` (the finalized capture) or
 /// `metadata.json` (which processing waits for) exists. Processing starts
 /// while the capture still runs, so the stage alone cannot say this.
-fn sealed(dir: &Path) -> bool {
+pub(super) fn sealed(dir: &Path) -> bool {
     dir.join("capture.json").is_file() || dir.join("metadata.json").is_file()
 }
 
 /// A recording still being processed by this run of the app: its AREC is
 /// still being written, so it cannot be exported yet. A take that stopped
 /// part way (status not final, nothing processing) can be.
-fn still_processing<R: Runtime>(app: &AppHandle<R>, dir: &Path) -> bool {
+pub(super) fn still_processing<R: Runtime>(app: &AppHandle<R>, dir: &Path) -> bool {
     let stage = read_json(&dir.join("status.json"))["stage"]
         .as_str()
         .unwrap_or("")
@@ -253,7 +371,7 @@ fn still_processing<R: Runtime>(app: &AppHandle<R>, dir: &Path) -> bool {
 /// Asks where to save, starting in Downloads, as a sheet on the window
 /// that asked (the library or a viewer). Runs on a blocking thread:
 /// the dialog plugin's blocking call must never run on the main thread.
-fn ask_destination<R: Runtime>(
+pub(super) fn ask_destination<R: Runtime>(
     app: &AppHandle<R>,
     parent: &WebviewWindow<R>,
     title: String,
@@ -280,6 +398,13 @@ fn ask_destination<R: Runtime>(
 pub struct SavedFile {
     path: PathBuf,
     bytes: u64,
+}
+
+impl SavedFile {
+    #[allow(dead_code)]
+    pub(super) fn new(path: PathBuf, bytes: u64) -> Self {
+        Self { path, bytes }
+    }
 }
 
 /// "Save video…": the MP4 under a name a person can read, wherever they
@@ -391,5 +516,50 @@ mod tests {
         let text = preview(&long).unwrap();
         assert!(text.ends_with('…'));
         assert!(text.chars().count() <= PREVIEW_CHARS + 1);
+    }
+
+    #[test]
+    fn search_reads_the_whole_transcript_and_the_moments() {
+        let dir = tempfile::tempdir().unwrap();
+        // Far past what the row preview shows.
+        let early = "word ".repeat(400);
+        let transcript = json!({"segments": [
+            {"text": early},
+            {"text": "then the Checkout button"},
+            {"text": "does nothing on Safari"}
+        ]});
+        std::fs::write(dir.path().join("transcript.json"), transcript.to_string()).unwrap();
+        std::fs::write(
+            dir.path().join("frames.json"),
+            json!([{"frame": "frames/0001.jpg", "reason": "Highlights the console error"}])
+                .to_string(),
+        )
+        .unwrap();
+        let text = search_text(dir.path());
+        assert!(matches_all_words(&text, "checkout safari"));
+        assert!(matches_all_words(&text, "  CONSOLE   error "));
+        assert!(!matches_all_words(&text, "checkout chrome"));
+        assert!(!matches_all_words(&text, "   "));
+        // A word only the row's date holds is left for the page to match.
+        assert_eq!(matched_words(&text, "today safari"), vec![1]);
+    }
+
+    #[test]
+    fn search_folds_case_quotes_and_spacing() {
+        assert_eq!(
+            normalize_search("  Don\u{2019}t\n  Click \u{201C}Save\u{201D} "),
+            "don't click \"save\""
+        );
+        assert!(matches_all_words(
+            &normalize_search("I don't know"),
+            "DON\u{2019}T"
+        ));
+    }
+
+    #[test]
+    fn search_of_an_empty_folder_matches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(search_text(dir.path()), "");
+        assert!(!matches_all_words(&search_text(dir.path()), "anything"));
     }
 }

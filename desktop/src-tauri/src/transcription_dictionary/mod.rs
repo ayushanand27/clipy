@@ -2,7 +2,17 @@
 //! Transcription so local transcripts spell them right (names,
 //! products, jargon), the way Wispr's dictionary works.
 //!
-//! Two uses, both on this machine only; the list is never uploaded:
+//! It starts with Clipy's own name ("Clipy", which speech engines write as
+//! "Clippy") until the user saves a list of their own; removing it sticks.
+//!
+//! Where it lives: on this computer, and in the official app also with the
+//! signed-in Clipy account (`sync`), so the same words reach the user's
+//! other computers and the Clipy keyboard on iPhone and Android. Only the
+//! words and their "sounds like" spellings are sent. Learning suggestions,
+//! dismissed pairs, field text read for learning and names from the screen
+//! never leave this computer. Clipy Local keeps the list on the computer.
+//!
+//! Two uses, both run on this computer:
 //! - Apple Speech gets the words as contextual strings when a session opens
 //!   (live SpeechAnalyzer, live SFSpeech, and the file fallback), so it
 //!   prefers them while it listens. The downloadable Parakeet 110M
@@ -30,8 +40,10 @@
 //! again. Suggestions saved before this change still wait in the Dictionary
 //! panel for Add or Dismiss.
 //!
-//! Stored in `settings.json` under `transcription_dictionary` (and the
-//! `transcription_dictionary_learn*` keys for learning). A copy is kept in
+//! Stored in `settings.json` under `transcription_dictionary` (absent:
+//! never saved, which reads as `default_entries`), the
+//! `transcription_dictionary_learn*` keys for learning, and the sync state
+//! (`sync::SYNCED_KEY`, `sync::DIRTY_KEY`). A copy is kept in
 //! memory (`CURRENT`) because the live engines open from the capture path,
 //! which has no `AppHandle` and must not touch the store.
 //!
@@ -51,6 +63,7 @@ pub mod rules;
 #[cfg(target_os = "macos")]
 mod screen_capture;
 pub mod screen_names;
+pub mod sync;
 // Used from `transcription_models` (macOS) only; pure std and tested anywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod term_runs;
@@ -123,6 +136,17 @@ static CURRENT: RwLock<Vec<rules::Entry>> = parking_lot::const_rwlock(Vec::new()
 static LEARN: AtomicBool = AtomicBool::new(DEFAULT_LEARN);
 /// Saves read, check and write the store; one at a time.
 static SAVE: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+
+/// What a dictionary that was never saved holds: Clipy's own name, which
+/// speech engines hear as the far more common "Clippy". An ordinary entry:
+/// a stored list without it (even an empty one) stays as stored. Same as
+/// `DEFAULT_DICTIONARY_ENTRIES` on the server.
+pub(crate) fn default_entries() -> Vec<rules::Entry> {
+    vec![rules::Entry {
+        word: "Clipy".into(),
+        sounds_like: vec!["Clippy".into()],
+    }]
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -233,15 +257,18 @@ fn to_dto<R: Runtime>(app: &AppHandle<R>) -> DictionaryDto {
     }
 }
 
-/// What the store holds. Anything unreadable reads as an empty dictionary,
-/// and a stored list that no longer passes `clean` keeps what does.
+/// What the store holds. A list never saved reads as `default_entries`,
+/// anything unreadable as an empty dictionary, and a stored list that no
+/// longer passes `clean` keeps what does.
 fn load<R: Runtime>(app: &AppHandle<R>) -> Vec<rules::Entry> {
-    let stored = app
+    let Some(value) = app
         .store(SETTINGS_STORE)
         .ok()
         .and_then(|store| store.get(STORE_KEY))
-        .and_then(|value| serde_json::from_value::<Vec<EntryDto>>(value).ok())
-        .unwrap_or_default();
+    else {
+        return default_entries();
+    };
+    let stored = serde_json::from_value::<Vec<EntryDto>>(value).unwrap_or_default();
     let entries = to_rules(stored);
     match rules::clean(entries.clone()) {
         Ok(cleaned) => cleaned,
@@ -296,9 +323,13 @@ fn write_learning<R: Runtime>(
     store.save().map_err(|e| e.to_string())
 }
 
-/// Validates and saves the whole dictionary. Caller holds `SAVE`.
+/// Validates and saves the whole dictionary, a change by the user (typed in
+/// Settings, learned from an edit, undone, an accepted suggestion). In the
+/// official app a change is marked for the account and a sync is asked
+/// for. Caller holds `SAVE`.
 fn write_entries<R: Runtime>(app: &AppHandle<R>, entries: Vec<rules::Entry>) -> Result<(), String> {
     let cleaned = rules::clean(entries)?;
+    let changed = *CURRENT.read() != cleaned;
     let store = app.store(SETTINGS_STORE).map_err(|e| e.to_string())?;
     store.set(
         STORE_KEY,
@@ -306,6 +337,9 @@ fn write_entries<R: Runtime>(app: &AppHandle<R>, entries: Vec<rules::Entry>) -> 
     );
     store.save().map_err(|e| e.to_string())?;
     *CURRENT.write() = cleaned;
+    if changed {
+        sync::request();
+    }
     Ok(())
 }
 
@@ -330,6 +364,8 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 
 #[tauri::command]
 pub fn get_transcription_dictionary(app: AppHandle) -> DictionaryDto {
+    // Settings is open: look for words added on another device.
+    sync::request_refresh();
     to_dto(&app)
 }
 
@@ -930,6 +966,15 @@ mod tests {
             to_json(&contextual_strings(Path::new("/x")))
         );
         assert!(started.elapsed() < Duration::from_millis(150));
+    }
+
+    #[test]
+    fn the_default_dictionary_spells_clipy() {
+        let defaults = default_entries();
+        assert_eq!(rules::clean(defaults.clone()).unwrap(), defaults);
+        let mut segments = vec![json!({"startMs": 0, "endMs": 1, "text": "I use Clippy daily"})];
+        assert_eq!(correct_with(&mut segments, &defaults, |_| false), 1);
+        assert_eq!(segments[0]["text"], "I use Clipy daily");
     }
 
     #[test]

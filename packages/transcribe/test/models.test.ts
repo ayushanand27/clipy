@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { audioInput, fakeServer, hasCommand, tempDir, type FakeServer } from "./helpers.js";
 import {
@@ -71,8 +73,11 @@ describe("formatBytes", () => {
     expect(formatBytes(0)).toBe("0 KB");
   });
 
-  it("formats 999999 as 1000 KB", () => {
-    expect(formatBytes(999999)).toBe("1000 KB");
+  it("promotes sizes that round up to the next unit", () => {
+    expect(formatBytes(999499)).toBe("999 KB");
+    expect(formatBytes(999999)).toBe("1 MB");
+    expect(formatBytes(999_400_000)).toBe("999 MB");
+    expect(formatBytes(999_600_000)).toBe("1.0 GB");
   });
 
   it("formats 161000000 as 161 MB", () => {
@@ -182,6 +187,79 @@ describe("downloadVerified", () => {
     );
   });
 });
+
+describe("invalid local model names", () => {
+  // Inherited from Object.prototype, so a plain `in` check would accept them.
+  const invalidNames = ["constructor", "toString", "hasOwnProperty", "__proto__"] as const;
+
+  it.each(invalidNames)("rejects %s in modelStatus", (name) => {
+    expect(() => modelStatus(name as never, tempDir())).toThrow(`Unknown local model "${name}"`);
+  });
+
+  it.each(invalidNames)("rejects %s in downloadModel", async (name) => {
+    await expect(downloadModel(name as never, { modelDir: tempDir() })).rejects.toThrow(`Unknown local model "${name}"`);
+  });
+
+  it("still accepts the models it defines", () => {
+    for (const name of Object.keys(LOCAL_MODELS)) {
+      expect(modelStatus(name as keyof typeof LOCAL_MODELS, tempDir()).installed).toBe(false);
+    }
+  });
+});
+
+/**
+ * A member that bzip2 splits into several blocks. A run of one byte value
+ * collapses into a single block, and the decoder writes nothing until it has
+ * read a whole block, so the member could not be caught half written.
+ */
+function multiBlockMember(): Buffer {
+  const data = Buffer.alloc(4 * 1024 * 1024);
+  for (let i = 0; i < data.length; i++) data[i] = i % 251;
+  return data;
+}
+
+/**
+ * Unpack `archive` through a named pipe and abort once the member's staging
+ * file holds some of its bytes. The rest of the archive is written only after
+ * the abort, so the worker cannot finish first and the abort always lands
+ * while the member is being written. Returns how many bytes were staged.
+ * (Aborting from fs.watch instead raced: macOS delivers those events late,
+ * often after the whole member was already unpacked.)
+ */
+async function abortWhileWriting(archive: string, member: { name: string; path: string; sha256: string }, dest: string, pipe: string): Promise<number> {
+  const bytes = readFileSync(archive);
+  execFileSync("mkfifo", [pipe]);
+  const controller = new AbortController();
+  const extraction = extractArchiveMembers(pipe, [member], dest, "English", controller.signal);
+  const outcome = extraction.then(
+    () => ({ error: undefined as unknown }),
+    (error: unknown) => ({ error }),
+  );
+  let staged = 0;
+  const writer = await open(pipe, "w");
+  try {
+    const half = Math.floor(bytes.length / 2);
+    await writer.write(bytes.subarray(0, half));
+    const deadline = Date.now() + 10_000;
+    while (staged === 0 && Date.now() < deadline) {
+      const temp = readdirSync(dest).find((name) => name.endsWith(".tmp"));
+      if (temp) staged = statSync(join(dest, temp), { throwIfNoEntry: false })?.size ?? 0;
+      if (staged === 0) await sleep(5);
+    }
+    controller.abort();
+    // The worker is blocked reading the pipe; feed it so it sees the abort.
+    await writer.write(bytes.subarray(half)).catch(() => undefined);
+  } finally {
+    await writer.close();
+    unlinkSync(pipe);
+  }
+  const { error } = await outcome;
+  expect(error).toMatchObject({ name: "AbortError" });
+  return staged;
+}
+
+// Named pipes are POSIX only.
+const canAbortMidMember = hasCommand("bzip2") && process.platform !== "win32";
 
 describe("downloadModel", () => {
   function pointMultilingualAtServer(corrupt = false) {
@@ -316,49 +394,34 @@ describe("downloadModel", () => {
     await expect(extractArchiveMembers(archive, members, join(dest, "absent"), "English")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.runIf(hasCommand("bzip2"))("cancels while a member is being written and preserves an existing destination", async () => {
+  it.runIf(canAbortMidMember)("cancels while a member is being written and preserves an existing destination", async () => {
     const src = tempDir();
     const dest = tempDir();
     const archive = join(src, "model.tar.bz2");
-    const data = Buffer.alloc(8 * 1024 * 1024, 3);
+    const data = multiBlockMember();
     writeFileSync(join(src, "model"), data);
     execFileSync("tar", ["-cjf", archive, "-C", src, "model"]);
     writeFileSync(join(dest, "model"), "previous");
-    const controller = new AbortController();
-    const watcher = watch(dest, (_event, name) => {
-      if (name?.endsWith(".tmp")) controller.abort();
-    });
-    try {
-      await expect(extractArchiveMembers(archive, [{ name: "model", path: "model", sha256: sha(data) }], dest, "English", controller.signal))
-        .rejects.toMatchObject({ name: "AbortError" });
-    } finally {
-      watcher.close();
-    }
+    const staged = await abortWhileWriting(archive, { name: "model", path: "model", sha256: sha(data) }, dest, join(src, "model.pipe"));
+    expect(staged).toBeGreaterThan(0);
+    expect(staged).toBeLessThan(data.length);
     expect(readdirSync(dest)).toEqual(["model"]);
     expect(readFileSync(join(dest, "model"), "utf8")).toBe("previous");
   });
 
-  it.runIf(hasCommand("bzip2"))("closes archive and temp file descriptors when extraction is cancelled", async () => {
+  it.runIf(canAbortMidMember)("closes archive and temp file descriptors when extraction is cancelled", async () => {
     const src = tempDir();
     const dest = tempDir();
     const archive = join(src, "model.tar.bz2");
-    const data = Buffer.alloc(8 * 1024 * 1024, 3);
+    const data = multiBlockMember();
     writeFileSync(join(src, "model"), data);
     execFileSync("tar", ["-cjf", archive, "-C", src, "model"]);
-    const realArchive = realpathSync(archive);
+    const realSrc = realpathSync(src);
     const realDest = realpathSync(dest);
 
     for (let i = 0; i < 3; i++) {
-      const controller = new AbortController();
-      const watcher = watch(dest, (_event, name) => {
-        if (name?.endsWith(".tmp")) controller.abort();
-      });
-      try {
-        await expect(extractArchiveMembers(archive, [{ name: "model", path: "model", sha256: sha(data) }], dest, "English", controller.signal))
-          .rejects.toMatchObject({ name: "AbortError" });
-      } finally {
-        watcher.close();
-      }
+      const staged = await abortWhileWriting(archive, { name: "model", path: "model", sha256: sha(data) }, dest, join(src, "model.pipe"));
+      expect(staged).toBeGreaterThan(0);
       expect(readdirSync(dest)).toEqual([]);
     }
 
@@ -370,14 +433,14 @@ describe("downloadModel", () => {
           return [];
         }
       });
-      expect(openPaths.some((p) => p === realArchive || p.startsWith(realDest))).toBe(false);
+      expect(openPaths.some((p) => p.startsWith(realSrc) || p.startsWith(realDest))).toBe(false);
     } else if (process.platform === "darwin" && hasCommand("lsof", ["-v"])) {
       const out = execFileSync("lsof", ["-p", String(process.pid), "-Fn"], { encoding: "utf8" });
       const openPaths = out
         .split("\n")
         .filter((line) => line.startsWith("n"))
         .map((line) => line.slice(1));
-      expect(openPaths.some((p) => p === realArchive || p.startsWith(realDest))).toBe(false);
+      expect(openPaths.some((p) => p.startsWith(realSrc) || p.startsWith(realDest))).toBe(false);
     }
 
     unlinkSync(archive);

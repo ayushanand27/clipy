@@ -1,6 +1,7 @@
 //! "Learn from my edits" on macOS: after a Talk take pastes its words, read
-//! the text field it pasted into once right after the paste and once when the
-//! user is done with it, then hand the two readings to `learn`.
+//! the text field it pasted into right after the paste, again each time the
+//! user pauses while editing it, and once when they are done with it, then
+//! hand the readings to `learn`.
 //!
 //! What is read, and only when the switch is on and Accessibility is granted:
 //! - The focused element of the app the paste went to, found through that
@@ -8,15 +9,26 @@
 //!   when it belongs to that app and not to Clipy.
 //! - Only plain text fields and text areas. A secure field (`AXSecureTextField`
 //!   as role or subrole) is never read.
-//! - Its `AXValue` exactly twice: once about a quarter second after the paste
-//!   (plus its `AXSelectedTextRange`, to find where the paste landed) and once
-//!   when focus leaves it or `DEADLINE` passes. In between only the focused
-//!   element is compared, which reads no text.
+//! - Its `AXValue`: once about a quarter second after the paste (plus its
+//!   `AXSelectedTextRange`, to find where the paste landed); again each time
+//!   the field changes and then stays still for about half a second, and at
+//!   the first change after that, to check the kept version still holds (at
+//!   most `learn::MAX_EDIT_READS` times together); and once when focus leaves it or
+//!   `DEADLINE` passes. A field that is emptied (sent) ends the watch with
+//!   the newest reading and is not read again. Between readings only the focused
+//!   element, the field's length (`AXNumberOfCharacters`) and the selection
+//!   are compared, which read no text.
+//!
+//! The readings while editing exist because chat boxes (Slack, Claude Code,
+//! ChatGPT) empty the field on Enter while focus stays in it: a single
+//! reading at the end found nothing, so a fix sent with Enter was never
+//! learned. The newest reading taken before Enter keeps the fix.
 //!
 //! The first reading is cut down at once to the pasted words and a short
-//! anchor on each side; the second to the stretch between the anchors. The
-//! rest of the field is dropped as soon as it is read. Nothing but the
-//! resulting suggestions is stored, and logs carry counts only.
+//! anchor on each side; every later one to the stretch between the anchors,
+//! and only the newest stretch is kept. The rest of the field is dropped as
+//! soon as it is read. Nothing but the resulting dictionary words is stored,
+//! and logs carry counts only.
 //!
 //! Threading: this runs on its own thread, like the cursor tracker's AX
 //! labels. Every AX call targets a foreign pid (checked before and after),
@@ -36,10 +48,12 @@ use super::learn;
 
 /// Time for the target app to apply the ⌘V before the first reading.
 const SETTLE: Duration = Duration::from_millis(250);
-/// How often focus is checked between the two readings.
-const POLL: Duration = Duration::from_millis(500);
-/// The second reading happens by then even if focus never left the field.
-const DEADLINE: Duration = Duration::from_secs(60);
+/// How often focus, length and selection are checked between readings.
+/// With `learn::SETTLE_POLLS` this reads the field about half a second after
+/// the user stops editing.
+const POLL: Duration = Duration::from_millis(250);
+/// The last reading happens by then even if focus never left the field.
+const DEADLINE: Duration = Duration::from_secs(120);
 /// A field longer than this (a terminal's whole scrollback) is not read.
 const MAX_FIELD_UTF16: isize = 200_000;
 /// Seconds an AX call may block on an app that is not answering.
@@ -106,10 +120,20 @@ fn run(app: AppHandle, generation: u64, pid: i32, pasted: String, words: String)
         return;
     };
 
+    // The paste's words as of the newest reading taken while editing.
+    let mut latest: Option<String> = None;
+    let mut sent = false;
+    let mut edit_watch = learn::EditWatch::new(field.state());
     let deadline = Instant::now() + DEADLINE;
     loop {
         std::thread::sleep(POLL);
         if !current(generation) {
+            // A newer paste took over. What was already read still counts;
+            // `offer` checks the switch again, so turning it off keeps
+            // nothing.
+            if let Some(edited) = latest {
+                finish(&app, &snapshot, &edited);
+            }
             return;
         }
         if Instant::now() >= deadline
@@ -118,26 +142,67 @@ fn run(app: AppHandle, generation: u64, pid: i32, pasted: String, words: String)
         {
             break;
         }
+        let state = field.state();
+        if learn::field_emptied(state) {
+            // Sent or cleared: the newest reading is all there will be.
+            sent = true;
+            break;
+        }
+        match edit_watch.observe(state) {
+            Some(learn::Reading::Settled) => {
+                if let Some(edited) = read_edited(&field, &snapshot) {
+                    latest = Some(edited);
+                }
+            }
+            Some(learn::Reading::Resumed) => {
+                // Editing again after a settled reading: drop the kept
+                // version if its fix is gone (undone, or being retyped), so
+                // an Enter before the next pause cannot learn it.
+                if let Some(kept) = latest.as_deref() {
+                    let check = read_edited(&field, &snapshot);
+                    if !learn::still_holds(&snapshot.words, kept, check.as_deref()) {
+                        latest = None;
+                    }
+                }
+            }
+            None => {}
+        }
     }
     if !current(generation) {
         return;
     }
-    let edited = guarded(|| {
-        // Checked again: a field can turn secure while it is edited.
-        if !field.is_plain_text() {
-            return None;
-        }
-        let text = field.text()?;
-        learn::edited_words(&snapshot, &text)
-    });
+    // A last reading wins when the words are still there; a field that was
+    // sent, cleared or rewritten falls back to the newest one while editing.
+    // A sent field is not read again: it holds nothing of the paste.
+    let edited = if sent {
+        latest
+    } else {
+        read_edited(&field, &snapshot).or(latest)
+    };
     let Some(edited) = edited else {
         tracing::debug!("dictionary learning: the edited words could not be found");
         return;
     };
-    let pairs = learn::correction_pairs(&snapshot.words, &edited);
+    finish(&app, &snapshot, &edited);
+}
+
+/// Reads the field and keeps only the stretch between the paste's anchors.
+fn read_edited(field: &Field, snapshot: &learn::PasteSnapshot) -> Option<String> {
+    guarded(|| {
+        // Checked on every reading: a field can turn secure while it is edited.
+        if !field.is_plain_text() {
+            return None;
+        }
+        let text = field.text()?;
+        learn::edited_words(snapshot, &text)
+    })
+}
+
+fn finish(app: &AppHandle, snapshot: &learn::PasteSnapshot, edited: &str) {
+    let pairs = learn::correction_pairs(&snapshot.words, edited);
     tracing::info!(pairs = pairs.len(), "dictionary learning finished a paste");
-    if !pairs.is_empty() && current(generation) {
-        super::offer(&app, &pairs);
+    if !pairs.is_empty() {
+        super::offer(app, &pairs);
     }
 }
 
@@ -153,6 +218,8 @@ const K_AX_ERROR_SUCCESS: i32 = 0;
 const K_CFSTRING_ENCODING_UTF8: u32 = 0x0800_0100;
 /// `kAXValueTypeCFRange` in AXValue.h.
 const K_AX_VALUE_TYPE_CFRANGE: u32 = 4;
+/// `kCFNumberSInt64Type` in CFNumber.h.
+const K_CFNUMBER_SINT64_TYPE: isize = 4;
 
 #[repr(C)]
 #[derive(Default)]
@@ -191,6 +258,8 @@ extern "C" {
         encoding: u32,
     ) -> u8;
     fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> u8;
     fn CFStringGetTypeID() -> usize;
     fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
     fn CFRelease(cf: *const c_void);
@@ -312,7 +381,8 @@ impl Field {
         )
     }
 
-    /// The field's whole text. Called twice per paste, never more.
+    /// The field's whole text. Read after the paste, when an edit settles
+    /// (bounded by `learn::MAX_EDIT_READS`) and once at the end.
     fn text(&self) -> Option<String> {
         self.string_attribute(b"AXValue\0")
     }
@@ -320,6 +390,47 @@ impl Field {
     /// Where the insertion point is, in UTF-16 units, to pick the pasted
     /// copy when the same words appear twice.
     fn caret_utf16(&self) -> Option<usize> {
+        self.selection().map(|(location, length)| location + length)
+    }
+
+    /// The field's length and selection, which change with every edit.
+    /// Reads no text.
+    fn state(&self) -> learn::FieldState {
+        guarded(|| {
+            Some(learn::FieldState {
+                chars: self.char_count(),
+                selection: self.selection(),
+            })
+        })
+        .unwrap_or(learn::FieldState {
+            chars: None,
+            selection: None,
+        })
+    }
+
+    /// `AXNumberOfCharacters`, in UTF-16 units. Reads no text.
+    fn char_count(&self) -> Option<usize> {
+        let value = copy_attribute(&self.element, b"AXNumberOfCharacters\0")?;
+        let mut count: i64 = 0;
+        // SAFETY: the value's type is checked before it is read into an
+        // i64-sized buffer.
+        let ok = unsafe {
+            CFGetTypeID(value.0) == CFNumberGetTypeID()
+                && CFNumberGetValue(
+                    value.0,
+                    K_CFNUMBER_SINT64_TYPE,
+                    (&mut count as *mut i64).cast(),
+                ) != 0
+        };
+        if ok {
+            usize::try_from(count).ok()
+        } else {
+            None
+        }
+    }
+
+    /// The selection as (location, length) in UTF-16 units. Reads no text.
+    fn selection(&self) -> Option<(usize, usize)> {
         let value = copy_attribute(&self.element, b"AXSelectedTextRange\0")?;
         let mut range = CFRange::default();
         // SAFETY: the value's type is checked before it is unpacked into a
@@ -335,7 +446,10 @@ impl Field {
         if !ok || range.location < 0 || range.length < 0 {
             return None;
         }
-        usize::try_from(range.location + range.length).ok()
+        Some((
+            usize::try_from(range.location).ok()?,
+            usize::try_from(range.length).ok()?,
+        ))
     }
 
     /// Whether the app's focused element is still this field. Reads no text.

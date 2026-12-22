@@ -17,6 +17,31 @@ pub const APP_NAME: &str = if CLOUD { "Clipy" } else { "Clipy Local" };
 
 pub const DEEP_LINK_SCHEME: &str = if CLOUD { "clipy" } else { "clipy-local" };
 
+/// Clipy Dev (`dev.tauri.conf.json`, bundle id `online.clipy.desktop.dev`)
+/// owns `clipy-dev://`, so its sign-in and recording links never land in the
+/// installed app, which owns `clipy://`.
+pub const DEV_DEEP_LINK_SCHEME: &str = "clipy-dev";
+
+static SCHEME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+fn scheme_for(identifier: &str) -> &'static str {
+    if CLOUD && identifier.ends_with(".dev") {
+        DEV_DEEP_LINK_SCHEME
+    } else {
+        DEEP_LINK_SCHEME
+    }
+}
+
+/// Called once at startup with the bundle id.
+pub fn init_deep_link_scheme(identifier: &str) {
+    let _ = SCHEME.set(scheme_for(identifier));
+}
+
+/// The scheme this running app registers and writes into its links.
+pub fn deep_link_scheme() -> &'static str {
+    SCHEME.get().copied().unwrap_or(DEEP_LINK_SCHEME)
+}
+
 /// What the WebView compares with its own build-time edition at boot, so a
 /// cloud WebView inside a local binary (or the reverse) cannot ship silently.
 /// The placeholder bearer of the official app's debug dev session (auth.rs).
@@ -52,6 +77,29 @@ pub fn brand_text(text: &str) -> String {
     out
 }
 
+/// Whether a signed-out official app may record Local takes. Always true in
+/// the local edition, which has no account.
+pub fn guest_mode() -> bool {
+    {
+        true
+    }
+}
+
+#[tauri::command]
+pub fn set_guest_mode<R: Runtime>(app: AppHandle<R>, guest: bool) {
+    {
+        let _ = (app, guest);
+    }
+}
+
+#[tauri::command]
+pub fn get_distribution<R: Runtime>(app: AppHandle<R>) -> Option<String> {
+    {
+        let _ = app;
+        None
+    }
+}
+
 #[tauri::command]
 pub fn get_edition() -> &'static str {
     if CLOUD {
@@ -73,7 +121,7 @@ pub fn can_start_recording<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// `<scheme>://local/<id>` opens the viewer for a recording on this machine.
 /// Returns the recording id for such a link.
 pub fn local_recording_link(url: &Url) -> Option<String> {
-    if url.scheme() != DEEP_LINK_SCHEME || url.host_str() != Some("local") {
+    if url.scheme() != deep_link_scheme() || url.host_str() != Some("local") {
         return None;
     }
     Some(url.path().trim_matches('/').to_string())
@@ -96,6 +144,19 @@ pub async fn dispatch_deep_link<R: Runtime>(app: &AppHandle<R>, url: &Url) -> an
 #[cfg(test)]
 mod tests {
     use super::brand_text;
+
+    #[test]
+    fn clipy_dev_uses_its_own_link_scheme() {
+        let release = super::scheme_for("online.clipy.desktop");
+        assert_eq!(release, super::DEEP_LINK_SCHEME);
+        assert_eq!(super::scheme_for("online.clipy.desktop.beta"), release);
+        let dev = super::scheme_for("online.clipy.desktop.dev");
+        if super::CLOUD {
+            assert_eq!(dev, "clipy-dev");
+        } else {
+            assert_eq!(dev, "clipy-local");
+        }
+    }
 
     #[test]
     fn brand_names_the_app_it_is_built_as() {

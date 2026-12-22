@@ -1,0 +1,61 @@
+# Posts the link to a contributor's Clipy Open-Source Contributor certificate,
+# with a one-tap Add to LinkedIn link, on their first merged pull request.
+# The certificate page on clipy.online reads the merged pull requests from
+# GitHub, so it exists as soon as the merge does (it can take up to an hour to
+# show). The logic is in .github/scripts/contributor-certificate.mjs.
+#
+# - On every merge: comments if it is the author's first merged pull request.
+# - Run by hand (Actions > Contributor certificate > Run workflow): comments on
+#   the first merged pull request of everyone merged before this bot existed.
+#   "Dry run" is on by default and only lists who would get one.
+#
+# Every comment carries a hidden marker, so nobody is ever commented twice.
+# pull_request_target is used only for a token that can comment on pull
+# requests from forks: the checkout below is this repository's own default
+# branch (never the pull request), it runs nothing from the pull request, and
+# the comment text is fixed.
+name: Contributor certificate
+
+on:
+  pull_request_target:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: only list who would get a certificate comment"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+# One group per merged pull request, so a merge never replaces another
+# merge's pending run. The catch-up has its own group and leaves pull requests
+# merged in the last hour to their merge run (timeout below is 30 minutes), so
+# the two never handle the same pull request at once.
+concurrency:
+  group: contributor-certificate-${{ github.event.pull_request.number || 'catch-up' }}
+  cancel-in-progress: false
+
+jobs:
+  certificate:
+    name: Post contributor certificates
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.merged == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Comment the certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: node .github/scripts/contributor-certificate.mjs

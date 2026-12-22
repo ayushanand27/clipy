@@ -13,7 +13,7 @@ import {
   type TalkKind,
   type TalkSettingsDto,
 } from "../../lib/bridge";
-import { formatHotkey, hotkeyKeycaps as keycaps } from "../../lib/hotkey";
+import { formatHotkey, hotkeyKeycaps as keycaps, isImeComposing, shortcutCaptureAction } from "../../lib/hotkey";
 import { Icon, Switch } from "./ui";
 
 /** Rows in order; label and hint are `desktop.shortcuts.rows.<action>`. */
@@ -37,18 +37,6 @@ type WindowsTalkKey = (typeof WINDOWS_TALK_KEYS)[number];
 function talkKeycaps(key: TalkKey, name: (key: NamedTalkKey) => string): string[] {
   if (key === "off") return [];
   return [(NAMED_TALK_KEYS as readonly string[]).includes(key) ? name(key as NamedTalkKey) : key.toUpperCase()];
-}
-
-function hotkeyFromEvent(e: KeyboardEvent): string | null {
-  if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return null;
-  const parts: string[] = [];
-  if (e.metaKey) parts.push("Meta");
-  if (e.ctrlKey) parts.push("Ctrl");
-  if (e.altKey) parts.push("Alt");
-  if (e.shiftKey) parts.push("Shift");
-  if (parts.length === 0) return null;
-  parts.push(e.code);
-  return parts.join("+");
 }
 
 /**
@@ -200,6 +188,20 @@ export function ShortcutsEditor({
     [talkChanged],
   );
 
+  const saveSounds = useCallback(
+    async (sounds: boolean) => {
+      setError(null);
+      try {
+        await setTalkSettings({ sounds });
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        talkChanged();
+      }
+    },
+    [talkChanged],
+  );
+
   const commit = useCallback(
     async (target: RecorderShortcutAction | "stop", hotkey: string) => {
       setBusy(true);
@@ -225,22 +227,18 @@ export function ShortcutsEditor({
   useEffect(() => {
     if (!listening || listening === "show" || listening === "dictate" || busy) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const action = shortcutCaptureAction(e, { canClear: listening !== "stop" });
+      // Composing text never cancels or clears the capture; the IME keeps the key.
+      if (action.kind === "compose") return;
+      if (action.kind === "leave") {
         setListening(null);
         return;
       }
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "Escape") {
-        setListening(null);
-        return;
-      }
-      if ((e.key === "Backspace" || e.key === "Delete") && listening !== "stop") {
-        void commit(listening, "");
-        return;
-      }
-      const hotkey = hotkeyFromEvent(e);
-      if (hotkey) void commit(listening, hotkey);
+      if (action.kind === "cancel") setListening(null);
+      else if (action.kind === "clear") void commit(listening, "");
+      else if (action.kind === "set") void commit(listening, action.hotkey);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -284,7 +282,7 @@ export function ShortcutsEditor({
           aria-describedby={[hintId, active ? listeningId : null, describedBy].filter(Boolean).join(" ")}
           onBlur={() => { if (active) onCancel(); }}
           onKeyDown={(event) => {
-            if (!active || event.key !== "Escape") return;
+            if (!active || event.key !== "Escape" || isImeComposing(event.nativeEvent)) return;
             event.preventDefault();
             event.stopPropagation();
             onCancel();
@@ -352,7 +350,8 @@ export function ShortcutsEditor({
           const key = kind === "show" ? talk.key : talk.dictateKey;
           const name = kind === "show" ? t("talk.label") : t("talk.dictateLabel");
           const caps = talkKeycaps(key, (k) =>
-            talk.platform === "windows" && (WINDOWS_TALK_KEYS as readonly string[]).includes(k)
+            // Linux offers Windows' keys (Ctrl, Right Ctrl, Right Shift, F-keys).
+            talk.platform !== "mac" && (WINDOWS_TALK_KEYS as readonly string[]).includes(k)
               ? t(`talk.keysWindows.${k as WindowsTalkKey}`)
               : t(`talk.keys.${k}`),
           );
@@ -375,7 +374,7 @@ export function ShortcutsEditor({
         })}
       {talk?.supported && (
         <p className="px-5 pb-2 text-[12px] leading-snug text-ink-secondary">
-          {talk.platform === "windows" ? t("talk.howToWindows") : t("talk.howTo")}
+          {talk.platform !== "mac" ? t("talk.howToWindows") : t("talk.howTo")}
         </p>
       )}
       {/* Only when they apply: macOS's own use of Fn, and its dictation
@@ -399,6 +398,20 @@ export function ShortcutsEditor({
             disabled={talk.key === "off" && talk.dictateKey === "off"}
             onChange={(on) => void savePauseMedia(on)}
             label={tTalk("pauseMedia.title")}
+          />
+        </div>
+      )}
+      {talk?.supported && (
+        <div className={`flex items-center gap-3 px-5 py-2 ${talk.key === "off" && talk.dictateKey === "off" ? "opacity-50" : ""}`}>
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-semibold leading-tight text-ink-text">{tTalk("sounds.title")}</div>
+            <div className="text-[11px] leading-snug text-ink-secondary">{tTalk("sounds.subtitle")}</div>
+          </div>
+          <Switch
+            checked={talk.sounds}
+            disabled={talk.key === "off" && talk.dictateKey === "off"}
+            onChange={(on) => void saveSounds(on)}
+            label={tTalk("sounds.title")}
           />
         </div>
       )}

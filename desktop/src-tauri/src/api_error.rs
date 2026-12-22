@@ -36,6 +36,11 @@ pub struct ApiRefusal {
     /// meter. Deliberately opaque here — the desktop app must not need a
     /// release every time the server adds a field.
     pub quota: Option<serde_json::Value>,
+    /// Which upload request was refused (`initiate`, `chunk`, `finalize`,
+    /// `complete`), from the `what` the caller names. Telemetry only, so it
+    /// stays out of the webview's error object.
+    #[serde(skip)]
+    pub step: String,
 }
 
 impl std::fmt::Display for ApiRefusal {
@@ -87,12 +92,47 @@ impl ApiRefusal {
             code: parsed.as_ref().and_then(|b| b.code.clone()),
             level: parsed.as_ref().and_then(|b| b.level.clone()),
             quota: parsed.and_then(|b| b.quota),
+            step: step_of(what),
         }
     }
 
     pub fn is_auth(&self) -> bool {
         self.status == 401
     }
+}
+
+/// The request a `what` names, without its detail: `chunk 12` is `chunk`.
+/// Lowercase word characters only, so it is always a valid telemetry slug;
+/// `unknown` when nothing is left.
+fn step_of(what: &str) -> String {
+    let step: String = what
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(40)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if step.is_empty() {
+        "unknown".to_string()
+    } else {
+        step
+    }
+}
+
+/// Server refusal codes for an upload the server has already let go of (the
+/// session expired, was sealed or aborted): not a Clipy fault anyone can act
+/// on. They still reach PostHog as failed recordings; they only stay out of
+/// Sentry, where each one opened an issue.
+pub const EXPECTED_REFUSAL_CODES: &[&str] = &["invalid_session"];
+
+/// Whether the error chain holds a refusal whose code is in
+/// [`EXPECTED_REFUSAL_CODES`].
+pub fn is_expected_refusal(err: &anyhow::Error) -> bool {
+    refusal_of(err)
+        .and_then(|refusal| refusal.code.as_deref())
+        .is_some_and(|code| EXPECTED_REFUSAL_CODES.contains(&code))
 }
 
 /// What to say when the server refused without an explanation — a proxy 502, an
@@ -232,6 +272,30 @@ mod tests {
         let refusal = ApiRefusal::parse(400, r#"{"code":"bad_request"}"#, "chunk");
         assert!(refusal.message.starts_with("Upload chunk failed (400)"));
         assert_eq!(refusal.code.as_deref(), Some("bad_request"));
+    }
+
+    #[test]
+    fn the_refused_step_is_kept_without_its_detail() {
+        assert_eq!(ApiRefusal::parse(400, "{}", "chunk 12").step, "chunk");
+        assert_eq!(ApiRefusal::parse(403, QUOTA_BODY, "initiate").step, "initiate");
+        assert_eq!(ApiRefusal::parse(500, "", "finalize").step, "finalize");
+        assert_eq!(ApiRefusal::parse(500, "", "Complete!").step, "complete");
+        assert_eq!(ApiRefusal::parse(500, "", "  ").step, "unknown");
+        // Telemetry only: the webview's error object does not change.
+        let json = serde_json::to_value(ApiRefusal::parse(400, "{}", "chunk 3")).unwrap();
+        assert!(json.get("step").is_none());
+    }
+
+    #[test]
+    fn an_invalid_session_is_an_expected_refusal() {
+        let body = r#"{"error":"Invalid upload session","code":"invalid_session"}"#;
+        let err = anyhow::Error::new(ApiRefusal::parse(400, body, "chunk 4"))
+            .context("uploading chunk");
+        assert!(is_expected_refusal(&err));
+        let other: anyhow::Error =
+            ApiRefusal::parse(400, r#"{"code":"missing_file"}"#, "chunk 4").into();
+        assert!(!is_expected_refusal(&other));
+        assert!(!is_expected_refusal(&anyhow::anyhow!("Invalid upload session")));
     }
 
     #[test]

@@ -64,6 +64,26 @@ pub struct Sample {
     pub upload: Option<UploadHealth>,
     pub resources: ResourceSnapshot,
     pub cpu_percent: Option<f64>,
+    /// The H.264 encoder the take opened (`h264_nvenc`, `libx264`, ...), so
+    /// a take that crashes the app still says which encoder was running.
+    pub video_encoder: Option<&'static str>,
+}
+
+/// The encoder each take opened, by recording id. One take records at a
+/// time; the newest replaces the last.
+static VIDEO_ENCODER: Mutex<Option<(RecordingId, &'static str)>> = Mutex::new(None);
+
+/// Called when a take's encoder opens.
+pub fn note_video_encoder(recording_id: &str, name: &'static str) {
+    *VIDEO_ENCODER.lock() = Some((recording_id.to_owned(), name));
+}
+
+fn video_encoder_for(recording_id: &str) -> Option<&'static str> {
+    VIDEO_ENCODER
+        .lock()
+        .as_ref()
+        .filter(|(id, _)| id == recording_id)
+        .map(|(_, name)| *name)
 }
 
 impl Sample {
@@ -103,6 +123,7 @@ impl Sample {
                 self.resources.system_memory_available_bytes.map(to_mb),
             )
             .measure("cpu_percent", self.cpu_percent)
+            .measure("video_encoder", self.video_encoder)
     }
 }
 
@@ -121,7 +142,7 @@ fn upload_backlog_mb(recorded_bytes: u64, bytes_uploaded: u64) -> f64 {
 /// Share of one core this process used between two readings, as Activity
 /// Monitor and Task Manager's per-process column show it (so it can exceed
 /// 100 on a multi-core machine). One decimal place.
-fn cpu_percent(
+pub(crate) fn cpu_percent(
     previous: Option<(Instant, Duration)>,
     now: (Instant, Option<Duration>),
 ) -> Option<f64> {
@@ -222,6 +243,7 @@ pub fn spawn<R: Runtime>(
                 upload: upload_now,
                 resources,
                 cpu_percent: cpu,
+                video_encoder: video_encoder_for(&recording_id),
             }
             .into_event(&recording_id);
             telemetry::send(&app, event);
@@ -229,7 +251,15 @@ pub fn spawn<R: Runtime>(
     })
 }
 
-fn read_resources() -> ResourceSnapshot {
+/// Total physical memory in bytes, as the OS reports it; `None` when it
+/// cannot be read. Also read by the low-end PC rule
+/// (`transcription_models::pc`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn total_memory_bytes() -> Option<u64> {
+    platform::system_memory().0
+}
+
+pub(crate) fn read_resources() -> ResourceSnapshot {
     let (system_memory_total_bytes, system_memory_available_bytes) = platform::system_memory();
     ResourceSnapshot {
         process_memory_bytes: platform::process_memory(),
@@ -406,10 +436,60 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+mod platform {
+    //! Capture (X11) and encoding (libx264 through linked FFmpeg) run inside
+    //! this process, so its own numbers from `/proc` cover the recorder.
+    //! WebKitGTK's web processes are separate and not counted.
+    use std::time::Duration;
+
+    /// Resident set size (`VmRSS`): the memory this process holds in RAM.
+    pub fn process_memory() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        kib_field(&status, "VmRSS:")
+    }
+
+    /// `MemTotal` and `MemAvailable` (the kernel's estimate of what can be
+    /// handed out without swapping, the nearest match to Windows'
+    /// `ullAvailPhys`).
+    pub fn system_memory() -> (Option<u64>, Option<u64>) {
+        match std::fs::read_to_string("/proc/meminfo") {
+            Ok(info) => (
+                kib_field(&info, "MemTotal:"),
+                kib_field(&info, "MemAvailable:"),
+            ),
+            Err(_) => (None, None),
+        }
+    }
+
+    pub fn process_cpu_time() -> Option<Duration> {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: getrusage writes one rusage into the buffer.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded.
+        let usage = unsafe { usage.assume_init() };
+        Some(timeval(usage.ru_utime) + timeval(usage.ru_stime))
+    }
+
+    fn timeval(value: libc::timeval) -> Duration {
+        Duration::from_secs(value.tv_sec.max(0) as u64)
+            + Duration::from_micros(value.tv_usec.max(0) as u64)
+    }
+
+    /// A `Name:   1234 kB` line from a `/proc` file, in bytes.
+    pub(super) fn kib_field(text: &str, name: &str) -> Option<u64> {
+        let line = text.lines().find(|line| line.starts_with(name))?;
+        let kib: u64 = line[name.len()..].split_whitespace().next()?.parse().ok()?;
+        Some(kib * 1024)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
     //! No desktop recorder ships here; the module still builds so the pure
-    //! parts above are tested on Linux CI.
+    //! parts above are tested.
     use std::time::Duration;
 
     pub fn process_memory() -> Option<u64> {
@@ -448,6 +528,7 @@ mod tests {
                 process_cpu_time: Some(Duration::from_secs(40)),
             },
             cpu_percent: Some(37.5),
+            video_encoder: Some("h264_nvenc"),
         }
     }
 
@@ -470,6 +551,7 @@ mod tests {
         assert_eq!(props["system_memory_total_mb"], json!(8192.0));
         assert_eq!(props["system_memory_available_mb"], json!(900.0));
         assert_eq!(props["cpu_percent"], json!(37.5));
+        assert_eq!(props["video_encoder"], json!("h264_nvenc"));
     }
 
     #[test]
@@ -498,11 +580,19 @@ mod tests {
             "system_memory_total_mb",
             "system_memory_available_mb",
             "cpu_percent",
+            "video_encoder",
         ];
         let props = properties(sample().into_event("rec-1"));
         for key in props.as_object().unwrap().keys() {
             assert!(allowed.contains(&key.as_str()), "{key} is not allowlisted");
         }
+    }
+
+    #[test]
+    fn the_encoder_is_read_for_its_own_take() {
+        note_video_encoder("rec-enc", "h264_mf");
+        assert_eq!(video_encoder_for("rec-enc"), Some("h264_mf"));
+        assert_eq!(video_encoder_for("rec-other"), None);
     }
 
     #[test]
@@ -541,6 +631,7 @@ mod tests {
             upload: None,
             resources: ResourceSnapshot::default(),
             cpu_percent: None,
+            video_encoder: None,
         };
         let props = properties(bare.into_event("rec-1"));
         for key in [
@@ -548,6 +639,7 @@ mod tests {
             "bytesUploaded",
             "upload_backlog_mb",
             "backpressure",
+            "video_encoder",
             "process_memory_mb",
             "system_memory_total_mb",
             "system_memory_available_mb",
@@ -634,5 +726,33 @@ mod tests {
         state.phase = RecordingPhase::Recording;
         state.recording_id = Some("rec-2".to_string());
         assert_eq!(tick_for(&state, "rec-1"), Tick::End);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::platform;
+
+    #[test]
+    fn proc_fields_are_read_in_bytes() {
+        let meminfo = "MemTotal:       16314356 kB\nMemFree:  1 kB\nMemAvailable:    9000000 kB\n";
+        assert_eq!(
+            platform::kib_field(meminfo, "MemTotal:"),
+            Some(16_314_356 * 1024)
+        );
+        assert_eq!(
+            platform::kib_field(meminfo, "MemAvailable:"),
+            Some(9_000_000 * 1024)
+        );
+        assert_eq!(platform::kib_field(meminfo, "SwapTotal:"), None);
+    }
+
+    #[test]
+    fn this_process_reports_real_figures() {
+        let rss = platform::process_memory().expect("VmRSS");
+        assert!(rss > 1024 * 1024, "{rss}");
+        let (total, available) = platform::system_memory();
+        assert!(total.unwrap() >= available.unwrap());
+        assert!(platform::process_cpu_time().is_some());
     }
 }

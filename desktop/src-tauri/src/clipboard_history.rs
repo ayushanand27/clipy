@@ -117,7 +117,10 @@ struct PreparedImage {
 /// Retina screenshot keeps its resolution when pasted; a Windows `CF_DIB` is
 /// decoded and stored as PNG.
 enum RawImage {
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+        allow(dead_code)
+    )]
     Png(Vec<u8>),
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Dib(Vec<u8>),
@@ -284,6 +287,9 @@ pub(crate) enum PasteTarget {
     Pid(i32),
     #[cfg(target_os = "windows")]
     Hwnd(isize),
+    /// The X11 client window (XID) that had focus.
+    #[cfg(target_os = "linux")]
+    Window(u32),
 }
 
 pub struct ClipboardHistory {
@@ -943,7 +949,272 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Linux (X11). The change counter counts CLIPBOARD owner changes reported by
+/// XFixes, the privacy marker is KeePassXC's and KDE's
+/// `x-kde-passwordManagerHint` target, images go through the Tauri clipboard
+/// plugin (as `image/png`), and the paste is Ctrl+V sent with XTest to the
+/// window the window manager says has focus.
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{ImageRead, PasteTarget, RawImage};
+    use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::mpsc;
+    use std::sync::{Arc, OnceLock};
+    use std::time::{Duration, Instant};
+    use tauri::AppHandle;
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, SelectionNotifyEvent,
+        WindowClass,
+    };
+    use x11rb::protocol::Event;
+    use x11rb::rust_connection::RustConnection;
+
+    /// How long a password-manager check waits for the clipboard's owner.
+    const TARGETS_TIMEOUT: Duration = Duration::from_millis(500);
+
+    struct Watcher {
+        conn: Arc<RustConnection>,
+        window: u32,
+        clipboard: Atom,
+        targets: Atom,
+        property: Atom,
+        password_hint: Atom,
+        count: Arc<AtomicI64>,
+        replies: Mutex<mpsc::Receiver<SelectionNotifyEvent>>,
+    }
+
+    /// Started on first use; `None` without an X server or XFixes.
+    fn watcher() -> Option<&'static Watcher> {
+        static WATCHER: OnceLock<Option<Watcher>> = OnceLock::new();
+        WATCHER
+            .get_or_init(|| match Watcher::start() {
+                Ok(watcher) => Some(watcher),
+                Err(error) => {
+                    tracing::warn!("clipboard watcher unavailable on X11: {error:#}");
+                    None
+                }
+            })
+            .as_ref()
+    }
+
+    impl Watcher {
+        fn start() -> anyhow::Result<Self> {
+            let (conn, screen_num) = crate::linux_x11::connect()?;
+            let conn = Arc::new(conn);
+            let screen = &conn.setup().roots[screen_num];
+            let root = screen.root;
+            let window = conn.generate_id()?;
+            // A window of our own to receive selection events and replies;
+            // never mapped.
+            conn.create_window(
+                0,
+                window,
+                root,
+                -1,
+                -1,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            )?;
+            let intern = |name: &str| -> anyhow::Result<Atom> {
+                Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+            };
+            let clipboard = intern("CLIPBOARD")?;
+            let targets = intern("TARGETS")?;
+            let property = intern("CLIPY_CLIPBOARD_TARGETS")?;
+            let password_hint = intern("x-kde-passwordManagerHint")?;
+            conn.xfixes_query_version(5, 0)?.reply()?;
+            conn.xfixes_select_selection_input(
+                window,
+                clipboard,
+                SelectionEventMask::SET_SELECTION_OWNER
+                    | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                    | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+            )?
+            .check()?;
+            let (sender, receiver) = mpsc::channel();
+            let count = Arc::new(AtomicI64::new(0));
+            let thread_count = count.clone();
+            let watcher = Self {
+                conn: conn.clone(),
+                window,
+                clipboard,
+                targets,
+                property,
+                password_hint,
+                count,
+                replies: Mutex::new(receiver),
+            };
+            std::thread::Builder::new()
+                .name("clipy-x11-clipboard".into())
+                .spawn(move || loop {
+                    match conn.wait_for_event() {
+                        Ok(Event::XfixesSelectionNotify(_)) => {
+                            thread_count.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Ok(Event::SelectionNotify(reply)) => {
+                            let _ = sender.send(reply);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!("clipboard watcher stopped: {error}");
+                            return;
+                        }
+                    }
+                })?;
+            Ok(watcher)
+        }
+
+        /// Whether the clipboard's owner marks the item as a password: it
+        /// offers `x-kde-passwordManagerHint` among its TARGETS. `None` when
+        /// the owner does not answer in time.
+        fn is_private(&self) -> Option<bool> {
+            let replies = self.replies.lock();
+            while replies.try_recv().is_ok() {}
+            self.conn
+                .convert_selection(
+                    self.window,
+                    self.clipboard,
+                    self.targets,
+                    self.property,
+                    x11rb::CURRENT_TIME,
+                )
+                .ok()?;
+            self.conn.flush().ok()?;
+            let deadline = Instant::now() + TARGETS_TIMEOUT;
+            let reply = loop {
+                let left = deadline.checked_duration_since(Instant::now())?;
+                let reply = replies.recv_timeout(left).ok()?;
+                if reply.requestor == self.window && reply.selection == self.clipboard {
+                    break reply;
+                }
+            };
+            // No owner, or one that does not list its targets: nothing says
+            // it is a password.
+            if reply.property == x11rb::NONE {
+                return Some(false);
+            }
+            let atoms = self
+                .conn
+                .get_property(true, self.window, self.property, AtomEnum::ATOM, 0, 4096)
+                .ok()?
+                .reply()
+                .ok()?;
+            Some(
+                atoms
+                    .value32()
+                    .is_some_and(|mut atoms| atoms.any(|atom| atom == self.password_hint)),
+            )
+        }
+    }
+
+    pub fn change_count() -> i64 {
+        watcher().map_or(0, |w| w.count.load(Ordering::SeqCst))
+    }
+
+    pub fn is_private() -> Option<bool> {
+        match watcher() {
+            Some(watcher) => watcher.is_private(),
+            None => Some(false),
+        }
+    }
+
+    /// The clipboard plugin reports a failed text read the same way as no
+    /// text, so a failed read means there was none (as on macOS).
+    pub fn has_text() -> bool {
+        false
+    }
+
+    pub fn read_image(app: &AppHandle) -> ImageRead {
+        let Ok(image) = app.clipboard().read_image() else {
+            return ImageRead::Missing;
+        };
+        let (width, height) = (image.width(), image.height());
+        if u64::from(width) * u64::from(height) > super::MAX_IMAGE_PIXELS {
+            return ImageRead::Missing;
+        }
+        let Some(pixels) = image::RgbaImage::from_raw(width, height, image.rgba().to_vec()) else {
+            return ImageRead::Missing;
+        };
+        match super::encode_png(&pixels) {
+            Some(png) => ImageRead::Found(RawImage::Png(png)),
+            None => ImageRead::Missing,
+        }
+    }
+
+    /// The image only: the clipboard plugin offers one kind of content at a
+    /// time, so text kept beside the picture is not put back with it.
+    pub fn write_image(app: &AppHandle, png: &[u8], _text: &str) -> Result<(), String> {
+        let pixels = super::decode_png(png).ok_or("That image could not be read")?;
+        let (width, height) = pixels.dimensions();
+        app.clipboard()
+            .write_image(&tauri::image::Image::new_owned(
+                pixels.into_raw(),
+                width,
+                height,
+            ))
+            .map_err(|e| format!("Could not put the image on the clipboard: {e}"))
+    }
+
+    fn focused() -> Option<(u32, Option<u32>)> {
+        let (conn, screen_num) = crate::linux_x11::connect().ok()?;
+        let root = conn.setup().roots[screen_num].root;
+        let window = crate::linux_x11::active_window_on(&conn, root)?;
+        Some((window, crate::linux_x11::window_pid_on(&conn, window)))
+    }
+
+    pub fn current_target() -> Option<PasteTarget> {
+        let (window, pid) = focused()?;
+        (pid != Some(std::process::id())).then_some(PasteTarget::Window(window))
+    }
+
+    /// XTest is how the paste is pressed; every X.Org and XWayland server
+    /// has it.
+    pub fn can_paste() -> bool {
+        use x11rb::protocol::xtest::ConnectionExt as _;
+        paste_possible(&crate::linux_x11::session_type(), || {
+            crate::linux_x11::connect()
+                .ok()
+                .and_then(|(conn, _)| conn.xtest_get_version(2, 2).ok()?.reply().ok())
+                .is_some()
+        })
+    }
+
+    /// On Wayland, XTest reaches only XWayland: a Ctrl+V pressed there never
+    /// gets to the native Wayland app the user is typing in. So no paste is
+    /// pressed, and the copy-only path (a notification, or the Copy pop-up)
+    /// tells the user to press Ctrl+V themselves.
+    pub(super) fn paste_possible(session_type: &str, has_xtest: impl FnOnce() -> bool) -> bool {
+        session_type != "wayland" && has_xtest()
+    }
+
+    pub fn own_app_frontmost() -> bool {
+        focused().is_some_and(|(_, pid)| pid == Some(std::process::id()))
+    }
+
+    pub fn is_frontmost(target: PasteTarget) -> bool {
+        let PasteTarget::Window(window) = target;
+        crate::linux_x11::active_window() == Some(window)
+    }
+
+    pub fn activate(target: PasteTarget) -> bool {
+        let PasteTarget::Window(window) = target;
+        crate::linux_x11::activate_window(window)
+    }
+
+    pub fn post_paste() -> bool {
+        crate::cursor_track::linux_input::send_paste_keystroke()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
     use super::{ImageRead, PasteTarget};
     use tauri::AppHandle;
@@ -994,6 +1265,8 @@ pub fn init(app: &AppHandle) {
     let history = ClipboardHistory::load(path, is_enabled(app));
     history.expire(now_ms());
     app.manage(history);
+    #[cfg(target_os = "linux")]
+    close_picker_when_a_take_starts(app);
 
     let app = app.clone();
     let spawned = std::thread::Builder::new()
@@ -1136,15 +1409,71 @@ fn create_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
             if let Ok(ns_window) = sharing_window.ns_window() {
                 // SAFETY: the live Tauri window owns this NSWindow, and AppKit
                 // is called on the main thread.
-                unsafe { crate::commands::set_window_sharing_none(ns_window) };
+                unsafe {
+                    crate::capture_visibility::apply_sharing(
+                        ns_window,
+                        crate::capture_visibility::Surface::Clipboard,
+                    )
+                };
             }
             Ok(())
         })?;
     }
-    // Copied text can be anything, passwords included: never in a recording.
+    // Copied text can be anything, passwords included: never in a recording,
+    // unless the user turned on Settings → Advanced → Clipboard picker to
+    // show it on purpose. (On Linux nothing can keep a window out of the
+    // capture, so the picker stays closed during a take instead, with the
+    // same exception: see `take_under_way`.)
     #[cfg(target_os = "windows")]
-    crate::commands::exclude_window_from_capture(&window);
+    crate::capture_visibility::apply_affinity(&window, crate::capture_visibility::Surface::Clipboard);
     Ok(window)
+}
+
+/// Whether a take is under way: counting down, recording or paused.
+///
+/// Linux capture reads the whole root window (X11) or the desktop's
+/// screen-cast stream (Wayland), and neither lets an app keep one of its
+/// windows out of it the way macOS's sharing type and Windows' display
+/// affinity do. So while this is true, Clipy shows no copied or dictated
+/// words in a window of its own: the clipboard picker stays closed (a
+/// notification says why) and the paste pop-up gives way to a notification.
+/// Refusing beats a masked picker, which would be useless (nothing to pick
+/// from) and still look like it was working. The countdown counts because a
+/// window opened then would still be on screen when capture starts.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_under_way(app: &AppHandle) -> bool {
+    app.try_state::<crate::recording::RecordingController>()
+        .is_some_and(|rec| phase_is_recorded(rec.dto().phase))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn phase_is_recorded(phase: crate::types::RecordingPhase) -> bool {
+    use crate::types::RecordingPhase;
+    matches!(phase, RecordingPhase::Countdown | RecordingPhase::Recording | RecordingPhase::Paused)
+}
+
+/// On Linux, a take that starts while the picker is open closes it, for the
+/// reason `take_under_way` gives.
+#[cfg(target_os = "linux")]
+fn close_picker_when_a_take_starts(app: &AppHandle) {
+    use tauri::Listener;
+    let handle = app.clone();
+    app.listen_any(crate::types::EVENT_RECORDING_STATE_CHANGED, move |event| {
+        let Ok(state) = serde_json::from_str::<crate::types::RecordingStateDto>(event.payload()) else {
+            return;
+        };
+        if !phase_is_recorded(state.phase)
+            || crate::capture_visibility::records(crate::capture_visibility::Surface::Clipboard)
+        {
+            return;
+        }
+        let open = handle
+            .get_webview_window(LABEL)
+            .is_some_and(|window| window.is_visible().unwrap_or(false));
+        if open {
+            return_focus(&handle);
+        }
+    });
 }
 
 /// Centers the picker on the display under the pointer, where the user is
@@ -1201,6 +1530,13 @@ pub async fn toggle_picker(app: AppHandle) -> Result<(), String> {
             return Ok(());
         }
     }
+    #[cfg(target_os = "linux")]
+    if take_under_way(&app)
+        && !crate::capture_visibility::records(crate::capture_visibility::Surface::Clipboard)
+    {
+        notify(&app, &crate::i18n::t("notifications.clipboardClosedWhileRecording"));
+        return Ok(());
+    }
     // Read before Clipy takes focus, or the frontmost app is Clipy itself.
     let target = platform::current_target();
     *app.state::<ClipboardHistory>().own_window.lock() = if target.is_none() {
@@ -1224,7 +1560,7 @@ pub async fn toggle_picker(app: AppHandle) -> Result<(), String> {
     // draws it black depends on the session and that display, both of which
     // can change while the window is reused.
     #[cfg(target_os = "windows")]
-    crate::commands::exclude_window_from_capture(&window);
+    crate::capture_visibility::apply_affinity(&window, crate::capture_visibility::Surface::Clipboard);
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().ok();
     let _ = app.emit_to(LABEL, EVENT_OPENED, ());
@@ -1258,6 +1594,10 @@ pub async fn paste_clipboard_entry(app: AppHandle, id: u64) -> Result<PasteOutco
         // Back in the user's app first, so the ⌘V they press lands there and
         // not in the picker's search field.
         return_focus(&app);
+        // Linux has no Accessibility switch: it cannot paste on Wayland.
+        #[cfg(target_os = "linux")]
+        notify_copied_only(&app);
+        #[cfg(not(target_os = "linux"))]
         notify(
             &app,
             "Copied. Press ⌘V to paste. Turn on Clipy in System Settings → Privacy & Security → Accessibility to paste automatically.",
@@ -1502,11 +1842,13 @@ pub(crate) async fn paste_text_reporting(
         return report;
     }
     report.can_paste = true;
+    let mut activated = false;
     if let Some(target) = target {
         if !platform::is_frontmost(target) {
             if !platform::activate(target) {
                 return report;
             }
+            activated = true;
             // Activation is asynchronous; a keystroke sent before the other
             // app is frontmost lands nowhere.
             for _ in 0..50 {
@@ -1520,21 +1862,26 @@ pub(crate) async fn paste_text_reporting(
             }
         }
     }
-    // A beat for the app to make its text field key again.
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    // A beat for an app that was just brought forward (or an unknown one)
+    // to make its text field key again. A known target that stayed in front
+    // (a dictation into the field being typed in) needs none, and every
+    // paste used to wait for it.
+    if activated || target.is_none() {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
     report.keystroke_sent = platform::post_paste();
     report
 }
 
 /// Brings `target` to the front, as the picker does after a paste.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) fn activate_target(target: PasteTarget) -> bool {
     platform::activate(target)
 }
 
 /// Whether one of Clipy's own windows is the frontmost app's, which
 /// `frontmost_target` reports as `None`.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) fn clipy_is_frontmost() -> bool {
     platform::own_app_frontmost()
 }
@@ -1634,6 +1981,27 @@ pub fn set_clipboard_history_enabled(app: AppHandle, enabled: bool) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_words_stay_off_screen_from_the_countdown_until_the_take_stops() {
+        use crate::types::RecordingPhase;
+        assert!(phase_is_recorded(RecordingPhase::Countdown));
+        assert!(phase_is_recorded(RecordingPhase::Recording));
+        assert!(phase_is_recorded(RecordingPhase::Paused));
+        assert!(!phase_is_recorded(RecordingPhase::Idle));
+        assert!(!phase_is_recorded(RecordingPhase::Stopping));
+        assert!(!phase_is_recorded(RecordingPhase::Uploading));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_never_presses_a_paste_into_xwayland() {
+        assert!(platform::paste_possible("x11", || true));
+        assert!(!platform::paste_possible("x11", || false));
+        assert!(!platform::paste_possible("wayland", || true));
+        // Unknown sessions go by XTest, as before.
+        assert!(platform::paste_possible("", || true));
+    }
 
     fn texts(entries: &[ClipEntry]) -> Vec<&str> {
         entries.iter().map(|e| e.text.as_str()).collect()
@@ -2163,5 +2531,221 @@ mod tests {
         assert!(history.record(String::new(), Some(again)));
         let entries = history.snapshot();
         assert_eq!(entries[0].image.as_ref().unwrap().bytes, stored);
+    }
+}
+
+/// Runs against a real X server only when `CLIPY_X11_TEST_DISPLAY` names one
+/// (with `xterm` installed and a window manager running); skipped otherwise.
+/// A tiny selection owner stands in for the clipboard plugin, so what is
+/// proven is the X11 half: owner changes are counted, a password manager's
+/// marker is honoured, and the XTest paste lands in the focused xterm.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_live_tests {
+    use super::{platform, PasteTarget};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent,
+        WindowClass,
+    };
+    use x11rb::protocol::Event;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    /// Owns CLIPBOARD and answers TARGETS and text requests until dropped.
+    struct Owner {
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Owner {
+        fn start(text: &'static str, password: bool) -> Self {
+            let (conn, screen_num) = crate::linux_x11::connect().unwrap();
+            let root = conn.setup().roots[screen_num].root;
+            let window = conn.generate_id().unwrap();
+            conn.create_window(
+                0,
+                window,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new(),
+            )
+            .unwrap();
+            let atom = |name: &str| {
+                conn.intern_atom(false, name.as_bytes())
+                    .unwrap()
+                    .reply()
+                    .unwrap()
+                    .atom
+            };
+            let clipboard = atom("CLIPBOARD");
+            let targets = atom("TARGETS");
+            let utf8 = atom("UTF8_STRING");
+            let text_atom = atom("TEXT");
+            let hint = atom("x-kde-passwordManagerHint");
+            conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+                .unwrap();
+            // A round trip, so the server has made this the owner before
+            // anything asks it.
+            let owner = conn
+                .get_selection_owner(clipboard)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .owner;
+            assert_eq!(owner, window);
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread_stop = stop.clone();
+            let thread = std::thread::spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    let Ok(Some(event)) = conn.poll_for_event() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    let Event::SelectionRequest(req) = event else {
+                        continue;
+                    };
+                    let property = if req.property == x11rb::NONE {
+                        req.target
+                    } else {
+                        req.property
+                    };
+                    let answered = if req.target == targets {
+                        let mut list = vec![targets, utf8, AtomEnum::STRING.into(), text_atom];
+                        if password {
+                            list.push(hint);
+                        }
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            req.requestor,
+                            property,
+                            AtomEnum::ATOM,
+                            &list,
+                        )
+                        .is_ok()
+                    } else if [utf8, text_atom, AtomEnum::STRING.into()].contains(&req.target) {
+                        let kind = if req.target == utf8 {
+                            utf8
+                        } else {
+                            AtomEnum::STRING.into()
+                        };
+                        conn.change_property8(
+                            PropMode::REPLACE,
+                            req.requestor,
+                            property,
+                            kind,
+                            text.as_bytes(),
+                        )
+                        .is_ok()
+                    } else {
+                        false
+                    };
+                    let reply = SelectionNotifyEvent {
+                        response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+                        sequence: 0,
+                        time: req.time,
+                        requestor: req.requestor,
+                        selection: req.selection,
+                        target: req.target,
+                        property: if answered { property } else { x11rb::NONE },
+                    };
+                    let _ = conn.send_event(false, req.requestor, EventMask::NO_EVENT, reply);
+                    let _ = conn.flush();
+                }
+            });
+            Self {
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn counts_copies_honours_password_managers_and_pastes_into_xterm() {
+        let Ok(display) = std::env::var("CLIPY_X11_TEST_DISPLAY") else {
+            return;
+        };
+        std::env::set_var("DISPLAY", &display);
+        let _x11 = crate::cursor_track::linux_input::live_x11_test_lock();
+
+        let before = platform::change_count();
+        let plain = Owner::start("hello from clipy\n", false);
+        wait_for("the copy to be counted", || {
+            platform::change_count() > before
+        });
+        assert_eq!(platform::is_private(), Some(false));
+        drop(plain);
+        let secret = Owner::start("hunter2\n", true);
+        assert_eq!(platform::is_private(), Some(true));
+        drop(secret);
+
+        // An xterm whose Ctrl+V pastes CLIPBOARD, writing what it receives
+        // to a file. (A stock xterm pastes with Shift+Insert instead.)
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("pasted.txt");
+        let mut xterm = std::process::Command::new("xterm")
+            .args([
+                "-geometry",
+                "60x10+600+500",
+                "-title",
+                "clipy-paste-target",
+                "-xrm",
+                "XTerm*VT100.translations: #override Ctrl<Key>v: insert-selection(CLIPBOARD)",
+                "-e",
+                "sh",
+                "-c",
+            ])
+            .arg(format!("stty -echo; cat > '{}'", out.display()))
+            .spawn()
+            .expect("xterm");
+        let mut target = None;
+        wait_for("the xterm window", || {
+            target = crate::linux_x11::list_windows()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|w| w.title == "clipy-paste-target")
+                .map(|w| w.id);
+            target.is_some()
+        });
+        let target = PasteTarget::Window(target.unwrap());
+        assert!(platform::activate(target));
+        wait_for("the xterm to take focus", || platform::is_frontmost(target));
+        assert_eq!(platform::current_target(), Some(target));
+        assert!(!platform::own_app_frontmost());
+        assert!(platform::can_paste());
+
+        let _owner = Owner::start("hello from clipy\n", false);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(platform::post_paste());
+        wait_for("the pasted text", || {
+            std::fs::read_to_string(&out).is_ok_and(|text| text.contains("hello from clipy"))
+        });
+        let _ = xterm.kill();
+        let _ = xterm.wait();
+        eprintln!("pasted: {:?}", std::fs::read_to_string(&out).unwrap());
     }
 }

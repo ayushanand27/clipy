@@ -292,6 +292,26 @@ fn av_permission_status(media_type: &cidre::av::MediaType) -> Result<PermissionS
     })
 }
 
+// X11 lets any client of the session read the screen and the pointer, and
+// ALSA/PulseAudio have no per-app grant: nothing to ask for. A session Clipy
+// cannot record (Wayland without a portal, no display) says why instead.
+// Async on Linux: deciding that can wait on the X server or the portal (up to
+// a few seconds for a hung one), which a sync command would do on the main
+// thread. The webview's `invoke` is the same either way.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn check_desktop_permissions() -> Result<DesktopPermissionsDto, String> {
+    crate::capture::ensure_supported_async().await?;
+    Ok(DesktopPermissionsDto {
+        screen_recording: PermissionStatusDto::NotNeeded,
+        accessibility: PermissionStatusDto::NotNeeded,
+        microphone: PermissionStatusDto::NotNeeded,
+        camera: PermissionStatusDto::NotNeeded,
+        ready: true,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub fn check_desktop_permissions() -> Result<DesktopPermissionsDto, String> {
     #[cfg(target_os = "macos")]
@@ -445,11 +465,22 @@ pub async fn probe_screen_capture(strict: Option<bool>) -> Result<bool, String> 
     #[cfg(not(target_os = "macos"))]
     {
         let _ = strict;
-        crate::capture::ensure_supported()?;
+        crate::capture::ensure_supported_async().await?;
         Ok(true)
     }
 }
 
+/// Nothing to grant on X11 (see `check_desktop_permissions`); async on
+/// Linux for the same reason.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn request_desktop_permission(permission: String) -> Result<bool, String> {
+    let _ = permission;
+    crate::capture::ensure_supported_async().await?;
+    Ok(true)
+}
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub fn request_desktop_permission(permission: String) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
@@ -531,7 +562,13 @@ pub async fn request_camera_permission() -> Result<(), String> {
             .await
             .map_err(|e| format!("camera permission task failed: {e}"))?
     }
-    #[cfg(not(target_os = "macos"))]
+    // Linux has no camera prompt: access is the device node's permissions,
+    // which opening the camera reports in plain words.
+    #[cfg(target_os = "linux")]
+    {
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         crate::capture::ensure_supported()
     }
@@ -548,7 +585,15 @@ pub async fn list_webcam_devices() -> Result<Vec<WebcamDeviceDto>, String> {
             .map_err(|e| format!("webcam device listing task failed: {e}"))?
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // V4L2 discovery opens each node to read its capabilities.
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(crate::capture::linux_camera::list_devices)
+            .await
+            .map_err(|e| format!("webcam device listing task failed: {e}"))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Err(crate::unsupported_on_this_platform("Capture"))
     }
@@ -1022,6 +1067,9 @@ pub fn get_webcam_bubble_state(app: AppHandle) -> WebcamBubbleStateDto {
         Some(device_id) => (Some(Some(device_id)), true),
         None => (requested, native),
     };
+    // A camera-only take feeds the bubble native frames too.
+    #[cfg(target_os = "linux")]
+    let native = native || crate::capture::linux_camera::is_active();
     let visible = app
         .get_webview_window("webcam")
         .and_then(|w| w.is_visible().ok())
@@ -1046,7 +1094,11 @@ pub fn get_webcam_bubble_state(app: AppHandle) -> WebcamBubbleStateDto {
             {
                 crate::capture::windows_camera::is_active()
             }
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            #[cfg(target_os = "linux")]
+            {
+                crate::capture::linux_camera::is_active()
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             {
                 false
             }
@@ -1164,13 +1216,19 @@ pub(crate) fn reveal_webcam_controls<R: Runtime>(app: &AppHandle<R>) -> Result<(
             .map_err(|e| format!("webcam controls workspaces: {e}"))?;
         if let Ok(ns_window) = controls.ns_window() {
             // The camera window stays readable by ScreenCaptureKit, while
-            // this separate interaction layer is visible only to the user.
-            unsafe { set_window_sharing_none(ns_window) };
+            // this separate interaction layer is visible only to the user,
+            // unless Settings → Advanced puts Clipy's controls in recordings.
+            unsafe {
+                crate::capture_visibility::apply_sharing(
+                    ns_window,
+                    crate::capture_visibility::Surface::Controls,
+                )
+            };
         }
     }
     // Same intent on Windows: the bubble is captured, the toolbar is not.
     #[cfg(target_os = "windows")]
-    exclude_window_from_capture(&controls);
+    crate::capture_visibility::apply_affinity(&controls, crate::capture_visibility::Surface::Controls);
     controls
         .show()
         .map_err(|e| format!("show webcam controls: {e}"))?;
@@ -1326,12 +1384,14 @@ fn recoverable_recording_path(
     recording_id: &str,
 ) -> Result<std::path::PathBuf, String> {
     validate_recording_id(recording_id)?;
-    let mut dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("resolve app data dir: {err}"))?;
-    dir.push("recordings");
-    Ok(dir.join(format!("{recording_id}.mp4")))
+    let name = format!("{recording_id}.mp4");
+    let roots = crate::recordings_location::cloud_roots(app);
+    roots
+        .iter()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
+        .or_else(|| roots.first().map(|dir| dir.join(&name)))
+        .ok_or_else(|| "recordings directory missing".to_string())
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -1998,6 +2058,25 @@ pub(crate) fn exclude_window_from_capture<R: tauri::Runtime>(window: &tauri::Web
     }
 }
 
+/// Opposite of `exclude_window_from_capture`: the window is drawn into every
+/// screen capture (`WDA_NONE`). Used for the windows Settings → Advanced puts
+/// into recordings (`capture_visibility`).
+#[cfg(target_os = "windows")]
+pub(crate) fn include_window_in_capture<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_NONE};
+
+    let Some(hwnd) = window_hwnd(window) else {
+        return;
+    };
+    // SAFETY: Category 8 — FFI contract. `hwnd` is a live top-level window
+    // owned by this process; the call only sets a display-affinity flag.
+    unsafe {
+        if let Err(err) = SetWindowDisplayAffinity(hwnd, WDA_NONE) {
+            tracing::warn!(label = window.label(), "SetWindowDisplayAffinity(WDA_NONE) failed: {err}");
+        }
+    }
+}
+
 /// A window's HWND, rebuilt against OUR `windows` crate version rather than
 /// reusing Tauri's: the two can disagree on whether `HWND` wraps an `isize`
 /// or a pointer, and the raw value is the one thing both agree on.
@@ -2426,6 +2505,7 @@ pub(crate) fn show_idle_cursor_trail<R: Runtime>(
     }
     let point_scale = cursor_trail_point_scale(app, &rect);
     let _ = app.emit_to("cursor-trail", "annotation-clear", ());
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, false);
     place_cursor_trail_window(app, &rect, point_scale, true, true)?;
     #[cfg(target_os = "windows")]
     raise_cursor_trail(app);
@@ -2460,6 +2540,47 @@ pub(crate) fn raise_idle_cursor_trail<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Tells the overlay whether it is over a display the take does not record.
+const EVENT_TRAIL_OFF_CAPTURE: &str = "cursor-trail-off-capture";
+
+fn same_rect(a: &SourceHighlightRectDto, b: &SourceHighlightRectDto) -> bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+fn rect_contains_centre(outer: &SourceHighlightRectDto, inner: &SourceHighlightRectDto) -> bool {
+    let (cx, cy) = (inner.x + inner.width / 2.0, inner.y + inner.height / 2.0);
+    cx >= outer.x && cx < outer.x + outer.width && cy >= outer.y && cy < outer.y + outer.height
+}
+
+/// Move a recording's Flare overlay to `rect`, keeping the pen's state: the
+/// placement makes the window click-through, so a pen switched on by hand
+/// takes the mouse again afterwards. A Control-held Flare leaves it
+/// click-through, as it was.
+fn move_recording_trail<R: Runtime>(
+    app: &AppHandle<R>,
+    rect: SourceHighlightRectDto,
+    point_scale: f64,
+    capturable: bool,
+    on_capture: bool,
+    manual_pen: bool,
+) -> Result<(), String> {
+    let _ = app.emit_to("cursor-trail", "annotation-clear", ());
+    place_cursor_trail_window(app, &rect, point_scale, capturable, false)?;
+    if manual_pen {
+        let _ = run_on_main_thread_result(app, "cursor trail pen", |app| {
+            if let Some(window) = app.get_webview_window("cursor-trail") {
+                crate::cursor_track::set_ignore_cursor_events(&window, false)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+    }
+    #[cfg(target_os = "windows")]
+    raise_cursor_trail(app);
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, !on_capture);
+    Ok(())
+}
+
 pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
     app: &AppHandle<R>,
     rect: SourceHighlightRectDto,
@@ -2474,12 +2595,13 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
     RECORDING_OWNS_TRAIL.store(true, Ordering::SeqCst);
     TRAIL_GENERATION.fetch_add(1, Ordering::SeqCst);
 
-    let point_scale = cursor_trail_point_scale(app, &rect);
-    let overlay_origin = (rect.x, rect.y);
+    let capture_point_scale = cursor_trail_point_scale(app, &rect);
     let setup_app = app.clone();
     let _ = app.emit_to("cursor-trail", "annotation-clear", ());
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, false);
     let _ = app.emit("annotation-mode", false);
-    if let Err(err) = place_cursor_trail_window(app, &rect, point_scale, capturable, false) {
+    if let Err(err) = place_cursor_trail_window(app, &rect, capture_point_scale, capturable, false)
+    {
         RECORDING_OWNS_TRAIL.store(false, Ordering::SeqCst);
         return Err(err);
     }
@@ -2498,6 +2620,22 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
             // Set when Control switched the pen on, so releasing Control
             // switches it back off; a pen the user toggled by hand stays.
             let mut control_armed_pen = false;
+            // Where the overlay is now. It starts over what is recorded and
+            // follows the pointer to another display while it draws, so a
+            // Flare or pen stroke is never drawn off screen where the user
+            // cannot see it (2026-12-07: a Show take recorded the display
+            // above the laptop while the user pointed on the laptop, and
+            // nothing drew). The window says so when that display is not
+            // the one being recorded.
+            let mut on_capture = true;
+            let mut overlay_rect = rect;
+            let mut point_scale = capture_point_scale;
+            // What the take records. A Show take that follows the pointer
+            // moves it to another display (`capture::display_follow`).
+            let mut capture_rect = rect;
+            let mut capture_scale = capture_point_scale;
+            let mut displays: Vec<SourceHighlightRectDto> = Vec::new();
+            let mut retry_at: Option<Instant> = None;
             #[cfg(target_os = "windows")]
             let mut flare_ticks: u32 = 0;
             while !stop_for_thread.load(Ordering::Relaxed) {
@@ -2540,14 +2678,82 @@ pub(crate) fn show_cursor_trail_overlay<R: tauri::Runtime + 'static>(
                     control_armed_pen = false;
                     let _ = setup_app.emit("annotation-mode", false);
                 }
+                if let Some(followed) = crate::capture::display_follow::recorded_rect() {
+                    if !same_rect(&followed, &capture_rect) {
+                        capture_rect = followed;
+                        capture_scale = cursor_trail_point_scale(&setup_app, &followed);
+                        let now_on_capture = rect_contains_centre(&overlay_rect, &capture_rect);
+                        if now_on_capture != on_capture {
+                            on_capture = now_on_capture;
+                            let _ = setup_app.emit_to(
+                                "cursor-trail",
+                                EVENT_TRAIL_OFF_CAPTURE,
+                                !on_capture,
+                            );
+                        }
+                    }
+                }
+                let pen_on = CURSOR_TRAIL_ENABLED.load(Ordering::SeqCst);
+                let pointer = if control_held || pen_on {
+                    crate::cursor_track::current_cursor_position()
+                } else {
+                    None
+                };
+                if let Some((x, y)) = pointer {
+                    let (x, y) = (x as f64, y as f64);
+                    let off_overlay = !(x >= overlay_rect.x
+                        && x < overlay_rect.x + overlay_rect.width
+                        && y >= overlay_rect.y
+                        && y < overlay_rect.y + overlay_rect.height);
+                    if (off_overlay || !on_capture)
+                        && retry_at.is_none_or(|at| Instant::now() >= at)
+                    {
+                        if crate::pointer::display_at(&displays, x, y).is_none() {
+                            displays = crate::pointer::display_rects(&setup_app);
+                        }
+                        let target = crate::pointer::recording_trail_target(&capture_rect, &displays, x, y);
+                        let next = match target {
+                            Some(crate::pointer::RecordingTrailTarget::Capture) if !on_capture => {
+                                Some((capture_rect, capture_scale, true))
+                            }
+                            Some(crate::pointer::RecordingTrailTarget::Other(display))
+                                if on_capture || !same_rect(&display, &overlay_rect) =>
+                            {
+                                Some((display, cursor_trail_point_scale(&setup_app, &display), false))
+                            }
+                            _ => None,
+                        };
+                        if let Some((next_rect, next_scale, next_on_capture)) = next {
+                            match move_recording_trail(
+                                &setup_app,
+                                next_rect,
+                                next_scale,
+                                capturable,
+                                next_on_capture,
+                                pen_on && !control_armed_pen,
+                            ) {
+                                Ok(()) => {
+                                    overlay_rect = next_rect;
+                                    point_scale = next_scale;
+                                    on_capture = next_on_capture;
+                                    retry_at = None;
+                                }
+                                Err(err) => {
+                                    tracing::debug!("flare overlay not moved: {err}");
+                                    retry_at = Some(Instant::now() + Duration::from_secs(1));
+                                }
+                            }
+                        }
+                    }
+                }
                 if control_held {
-                    if let Some((x, y)) = crate::cursor_track::current_cursor_position() {
+                    if let Some((x, y)) = pointer {
                         let _ = setup_app.emit_to(
                             "cursor-trail",
                             "cursor-trail-point",
                             serde_json::json!({
-                                "x": (x as f64 - overlay_origin.0) / point_scale,
-                                "y": (y as f64 - overlay_origin.1) / point_scale,
+                                "x": (x as f64 - overlay_rect.x) / point_scale,
+                                "y": (y as f64 - overlay_rect.y) / point_scale,
                                 "visible": true,
                             }),
                         );
@@ -2579,6 +2785,7 @@ pub(crate) fn teardown_cursor_trail_overlay<R: tauri::Runtime>(app: &AppHandle<R
     // place the window again before its next stroke.
     RECORDING_OWNS_TRAIL.store(false, Ordering::SeqCst);
     TRAIL_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let _ = app.emit_to("cursor-trail", EVENT_TRAIL_OFF_CAPTURE, false);
     if let Some(mut session) = cursor_trail_session().lock().take() {
         CURSOR_TRAIL_ENABLED.store(false, Ordering::SeqCst);
         session.stop.store(true, Ordering::SeqCst);
@@ -2769,11 +2976,13 @@ pub(crate) fn set_recording_controls_layout_for_rect(
         .get_webview_window("stop-controls")
         .ok_or_else(|| "recording controls window missing".to_string())?;
 
+    let source_rect = rect
+        .filter(|r| r.width >= 2.0 && r.height >= 2.0)
+        .map(|r| source_rect_to_logical(&window, r));
+    // Advanced mode's debug overlay sits in the same recorded area.
+    crate::debug_overlay::remember_source_rect(source_rect);
     let (width, height, x, y) =
-        if let Some(source) = rect
-            .filter(|r| r.width >= 2.0 && r.height >= 2.0)
-            .map(|r| source_rect_to_logical(&window, r))
-        {
+        if let Some(source) = source_rect {
             recording_controls_layout_in_source(source, webcam.as_ref())
         } else if let Ok(Some(monitor)) = window.primary_monitor() {
             let scale = monitor.scale_factor();
@@ -2813,12 +3022,18 @@ pub(crate) fn set_recording_controls_layout_for_rect(
     {
         if let Ok(ns_window) = window.ns_window() {
             // SAFETY: same NSWindow sharing call used by the webcam bubble;
-            // this keeps the live stop controls out of display captures.
-            unsafe { set_window_sharing_none(ns_window) };
+            // this keeps the live stop controls out of display captures
+            // unless Settings → Advanced puts them in recordings.
+            unsafe {
+                crate::capture_visibility::apply_sharing(
+                    ns_window,
+                    crate::capture_visibility::Surface::Controls,
+                )
+            };
         }
     }
     #[cfg(target_os = "windows")]
-    exclude_window_from_capture(&window);
+    crate::capture_visibility::apply_affinity(&window, crate::capture_visibility::Surface::Controls);
     Ok(())
 }
 
@@ -3443,13 +3658,14 @@ mod recording_controls_tests {
     }
 }
 
-/// Place a window at a rect in PHYSICAL virtual-desktop pixels (Windows).
+/// Place a window at a rect in PHYSICAL virtual-desktop pixels (Windows, and
+/// Linux, where X11 root-window pixels are physical too).
 ///
 /// Position goes first: moving onto a display with a different DPI makes
 /// Windows rescale the window (WM_DPICHANGED), so a size set before the move
 /// would be scaled away. Sizing after the move and re-asserting the position
 /// leaves the window exactly on the rect on mixed-DPI setups.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn place_window_physical<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     x: i32,
@@ -3467,7 +3683,7 @@ pub(crate) fn place_window_physical<R: Runtime>(
 #[tauri::command]
 pub fn show_source_highlight(app: AppHandle, rect: SourceHighlightRectDto) -> Result<(), String> {
     use tauri::Manager;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     use tauri::{LogicalPosition, LogicalSize};
 
     if rect.width < 2.0 || rect.height < 2.0 {
@@ -3475,6 +3691,16 @@ pub fn show_source_highlight(app: AppHandle, rect: SourceHighlightRectDto) -> Re
     }
     // The recording frame is not the picker's to restyle or move.
     if REGION_FRAME_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    // X11 without a compositing manager has no translucent windows: the
+    // highlight's transparent middle is drawn opaque black, so a display
+    // preview blacks out the whole screen, popover included. The recording
+    // frame and Flare skip it for the same reason.
+    #[cfg(target_os = "linux")]
+    if crate::linux_x11::session_type() != "wayland"
+        && !crate::capture::linux::compositor_running()
+    {
         return Ok(());
     }
 
@@ -3498,11 +3724,12 @@ pub fn show_source_highlight(app: AppHandle, rect: SourceHighlightRectDto) -> Re
     // off-screen and only the top-left corner was visible.
     //
     // macOS reports logical sizes (`display_logical_size`), so it must keep
-    // using logical here.
-    #[cfg(target_os = "windows")]
+    // using logical here. Linux source geometry is X11 root pixels, which
+    // are physical, like Windows.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     place_window_physical(&window, x as i32, y as i32, width as u32, height as u32)
         .map_err(|e| format!("highlight placement: {e}"))?;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         window
             .set_size(LogicalSize::new(width, height))
@@ -3723,7 +3950,7 @@ pub fn show_area_select(
     purpose: AreaSelectPurposeDto,
 ) -> Result<(), String> {
     use tauri::Manager;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     use tauri::{LogicalPosition, LogicalSize};
 
     tracing::info!(?rect, ?purpose, "area select overlay requested");
@@ -3739,8 +3966,9 @@ pub fn show_area_select(
     // rect is physical pixels on Windows (WGC/Win32) and logical on macOS.
     // Placing a physical rect as LOGICAL scaled it by the DPI factor, so on a
     // scaled or secondary display the overlay opened oversized and shifted,
-    // partly off the display or on the wrong one.
-    #[cfg(target_os = "windows")]
+    // partly off the display or on the wrong one. Linux rects are X11 root
+    // pixels, physical like Windows'.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     place_window_physical(
         &window,
         rect.x.round() as i32,
@@ -3749,7 +3977,7 @@ pub fn show_area_select(
         rect.height.round() as u32,
     )
     .map_err(|e| format!("area select placement: {e}"))?;
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         window
             .set_size(LogicalSize::new(rect.width.round(), rect.height.round()))
@@ -3805,7 +4033,8 @@ pub fn hide_area_select(app: AppHandle) -> Result<(), String> {
 /// the display DPI), and capture geometry is physical, so multiply by the
 /// overlay's scale factor. The overlay sits on exactly one display, so its
 /// own factor is that display's. macOS: both sides are logical already.
-#[cfg(target_os = "windows")]
+/// Linux: as Windows, GTK's CSS pixels are logical and X11 geometry physical.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn area_select_rect_to_display_pixels(
     app: &AppHandle,
     rect: SourceHighlightRectDto,
@@ -3825,7 +4054,7 @@ fn area_select_rect_to_display_pixels(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn area_select_rect_to_display_pixels(
     _app: &AppHandle,
     rect: SourceHighlightRectDto,
@@ -3966,7 +4195,26 @@ pub async fn get_source_thumbnail(source: CaptureSourceDto) -> Result<Option<Str
         .map_err(|e| format!("thumbnail task panicked: {e}"))?;
         Ok(result)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        // X11 reads block on the server; keep them off the async runtime.
+        let result = tokio::task::spawn_blocking(move || match source {
+            CaptureSourceDto::Window { id } => {
+                crate::screenshot::thumbnails_linux::capture_window_thumbnail(id)
+            }
+            CaptureSourceDto::Display { id } => {
+                crate::screenshot::thumbnails_linux::capture_display_thumbnail(id)
+            }
+            CaptureSourceDto::Area { display_id, .. } => {
+                crate::screenshot::thumbnails_linux::capture_display_thumbnail(display_id)
+            }
+            CaptureSourceDto::Camera { .. } => None,
+        })
+        .await
+        .map_err(|e| format!("thumbnail task panicked: {e}"))?;
+        Ok(result)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = source;
         Err(crate::unsupported_on_this_platform("Capture"))
@@ -3987,7 +4235,19 @@ pub async fn list_capture_sources() -> Result<CaptureSourcesDto, String> {
             .await
             .map_err(|e| format!("{e:#}"))
     }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    // X11 displays (RandR) and windows (EWMH). A Wayland session or no
+    // display at all returns the actionable reason as the error.
+    #[cfg(target_os = "linux")]
+    {
+        crate::capture::linux::list_sources()
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(target_os = "windows"),
+        not(target_os = "linux")
+    ))]
     {
         Err(crate::unsupported_on_this_platform("Capture"))
     }
@@ -4013,13 +4273,65 @@ fn window_at_point<'a>(
         .or_else(|| windows.iter().find(contains))
 }
 
+/// The click-to-select loop: waits out the click that opened it, then
+/// follows the pointer (calling `hover` whenever the window under it
+/// changes) until a primary click picks the window there, Escape cancels, or
+/// `timeout` passes.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    allow(dead_code)
+)]
+fn poll_window_click(
+    windows: &[WindowInfoDto],
+    front_to_back: &[u32],
+    timeout: Duration,
+    mut hover: impl FnMut(Option<&WindowInfoDto>),
+) -> Option<u32> {
+    let started = Instant::now();
+    let mut last_hovered = None;
+    // Esc cancels the picker and must not also reach the app under the
+    // pointer. Removed when this returns, whichever way.
+    let esc = crate::esc_swallow::EscSwallow::start("window picker");
+    let escape = || crate::cursor_track::current_escape_key_active() || esc.escape();
+
+    while crate::cursor_track::current_primary_button_active() {
+        if escape() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+
+    while started.elapsed() < timeout {
+        if escape() {
+            return None;
+        }
+        let Some((x, y)) = crate::cursor_track::current_cursor_position() else {
+            std::thread::sleep(Duration::from_millis(16));
+            continue;
+        };
+        let hovered = window_at_point(windows, front_to_back, x as f64, y as f64);
+        let hovered_id = hovered.map(|window| window.id);
+        if hovered_id != last_hovered {
+            hover(hovered);
+            last_hovered = hovered_id;
+        }
+        if crate::cursor_track::current_primary_button_active() {
+            return hovered_id;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String> {
     // The picker loop itself is platform-neutral: `window_at_point` is pure
     // rect hit-testing, and the cursor/button/escape helpers in `cursor_track`
-    // all have Windows implementations via `device_query`. Only the source
-    // enumeration differs, so gate that alone rather than the whole body.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    // all have Windows implementations via `device_query` and Linux ones via
+    // X11 (whose primary-button and Escape reads also catch a click or tap
+    // shorter than this loop's poll). Only the source enumeration differs,
+    // so gate that alone rather than the whole body.
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let main = app
             .get_webview_window("main")
@@ -4038,7 +4350,12 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
             let sources = crate::capture::windows::ScreenCapturer::list_sources()
                 .await
                 .map_err(|e| format!("list windows for click selection: {e:#}"))?;
-            // Empty on Windows, and that is fine: ids there are allocated in
+            #[cfg(target_os = "linux")]
+            let sources = tokio::task::spawn_blocking(crate::linux_x11::list_sources)
+                .await
+                .map_err(|e| format!("list windows for click selection: {e}"))?
+                .map_err(|e| format!("list windows for click selection: {e:#}"))?;
+            // Linux: the EWMH stacking order. Empty on Windows, and that is fine: ids there are allocated in
             // `EnumWindows` order, which IS front-to-back, so `window_at_point`
             // already resolves overlaps to the topmost window via its
             // list-order fallback.
@@ -4046,28 +4363,11 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
             let app_for_poll = app.clone();
 
             tokio::task::spawn_blocking(move || {
-                let started = Instant::now();
-                let mut last_hovered = None;
-
-                while crate::cursor_track::current_primary_button_active() {
-                    if crate::cursor_track::current_escape_key_active() {
-                        return None;
-                    }
-                    std::thread::sleep(Duration::from_millis(16));
-                }
-
-                while started.elapsed() < Duration::from_secs(60) {
-                    if crate::cursor_track::current_escape_key_active() {
-                        return None;
-                    }
-                    let Some((x, y)) = crate::cursor_track::current_cursor_position() else {
-                        std::thread::sleep(Duration::from_millis(16));
-                        continue;
-                    };
-                    let hovered =
-                        window_at_point(&sources.windows, &front_to_back, x as f64, y as f64);
-                    let hovered_id = hovered.map(|window| window.id);
-                    if hovered_id != last_hovered {
+                poll_window_click(
+                    &sources.windows,
+                    &front_to_back,
+                    Duration::from_secs(60),
+                    |hovered| {
                         if let Some(window) = hovered {
                             let _ = show_source_highlight(
                                 app_for_poll.clone(),
@@ -4081,14 +4381,8 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
                         } else {
                             let _ = hide_source_highlight(app_for_poll.clone());
                         }
-                        last_hovered = hovered_id;
-                    }
-                    if crate::cursor_track::current_primary_button_active() {
-                        return hovered_id;
-                    }
-                    std::thread::sleep(Duration::from_millis(16));
-                }
-                None
+                    },
+                )
             })
             .await
             .map_err(|e| format!("window click selection task panicked: {e}"))
@@ -4106,19 +4400,44 @@ pub async fn pick_window_at_click(app: AppHandle) -> Result<Option<u32>, String>
             (Ok(_), Err(err)) => Err(err),
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = app;
         Err(crate::unsupported_on_this_platform("Capture"))
     }
 }
 
+/// Linux records on X11: the picker lists real sources, and a session it
+/// cannot record (Wayland, no display) is told what to do instead of
+/// "not supported". The live half runs when `CLIPY_X11_TEST_DISPLAY` names
+/// an X server (CI starts Xvfb for it).
 #[cfg(all(test, target_os = "linux"))]
 #[tokio::test]
-async fn linux_capture_reports_unsupported_in_the_picker_and_preflight() {
-    let message = "Capture is not supported on Linux yet.";
-    assert_eq!(list_capture_sources().await.unwrap_err(), message);
-    assert_eq!(crate::local::local_setup().await.unwrap_err(), message);
+async fn linux_capture_lists_x11_sources_or_says_how_to_record() {
+    let unsupported = crate::unsupported_on_this_platform("Capture");
+    if let Ok(display) = std::env::var("CLIPY_X11_TEST_DISPLAY") {
+        let _live = crate::cursor_track::linux_input::live_x11_test_lock();
+        std::env::set_var("DISPLAY", display);
+        if crate::linux_x11::session_type() != "wayland" {
+            let sources = list_capture_sources().await.expect("X11 sources");
+            assert!(!sources.displays.is_empty());
+            assert!(crate::capture::ensure_supported().is_ok());
+            let permissions = check_desktop_permissions().await.expect("permissions");
+            assert!(permissions.ready);
+            return;
+        }
+    }
+    match list_capture_sources().await {
+        Ok(sources) => assert!(!sources.displays.is_empty()),
+        Err(message) => {
+            assert_ne!(message, unsupported);
+            assert!(
+                message.contains("X11") || message.contains("Wayland"),
+                "{message}"
+            );
+            assert_eq!(crate::capture::ensure_supported().unwrap_err(), message);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4153,6 +4472,97 @@ mod window_picker_tests {
         let windows = vec![window(30, -900.0, 50.0, 700, 500)];
         let selected = window_at_point(&windows, &[], -400.0, 300.0);
         assert_eq!(selected.map(|window| window.id), Some(30));
+    }
+
+    /// Live (`CLIPY_X11_TEST_DISPLAY` set, with `xdotool` and a window
+    /// manager): a simulated click picks the topmost window under it, and
+    /// Escape cancels. Needs two windows on that display (xterm and xclock).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn click_to_select_picks_the_topmost_window_and_escape_cancels() {
+        use std::process::Command;
+        use std::time::Duration;
+        let Ok(display) = std::env::var("CLIPY_X11_TEST_DISPLAY") else {
+            return;
+        };
+        std::env::set_var("DISPLAY", display);
+        let _x11 = crate::cursor_track::linux_input::live_x11_test_lock();
+        let xdotool = |args: &[String]| {
+            assert!(Command::new("xdotool")
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let pick_after = |actions: Vec<Vec<String>>| {
+            let driver = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                for action in actions {
+                    assert!(Command::new("xdotool")
+                        .args(&action)
+                        .status()
+                        .unwrap()
+                        .success());
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            });
+            let sources = crate::linux_x11::list_sources().unwrap();
+            let front_to_back = crate::cursor_track::window_ids_front_to_back();
+            let mut hovered = Vec::new();
+            let picked = super::poll_window_click(
+                &sources.windows,
+                &front_to_back,
+                Duration::from_secs(5),
+                |w| hovered.push(w.map(|w| w.id)),
+            );
+            driver.join().unwrap();
+            (picked, hovered)
+        };
+
+        let windows = crate::linux_x11::list_windows().unwrap();
+        let mut visible = windows.iter().filter(|w| !w.minimized);
+        let (a, b) = (
+            visible.next().unwrap().clone(),
+            visible.next().unwrap().clone(),
+        );
+        // Put B over A's middle and raise it.
+        let (px, py) = (a.x + a.width as i32 / 2, a.y + a.height as i32 / 2);
+        xdotool(&args(&[
+            "windowmove",
+            &b.id.to_string(),
+            &(px - 20).to_string(),
+            &(py - 20).to_string(),
+        ]));
+        xdotool(&args(&["windowraise", &b.id.to_string()]));
+        std::thread::sleep(Duration::from_millis(300));
+        let click_at = |x: i32, y: i32| {
+            vec![
+                args(&["mousemove", &x.to_string(), &y.to_string()]),
+                args(&["click", "1"]),
+            ]
+        };
+        // The overlap: B is on top.
+        let (picked, hovered) = pick_after(click_at(px, py));
+        assert_eq!(picked, Some(b.id), "hovered {hovered:?}");
+        assert!(hovered.contains(&Some(b.id)));
+        // Raise A: the same point now picks A.
+        xdotool(&args(&["windowraise", &a.id.to_string()]));
+        std::thread::sleep(Duration::from_millis(300));
+        let (picked, _) = pick_after(click_at(px, py));
+        assert_eq!(picked, Some(a.id));
+        // Escape, tapped as a person does (shorter than the loop's polls),
+        // cancels.
+        let (picked, _) =
+            pick_after(vec![args(&["keydown", "Escape", "sleep", "0.04", "keyup", "Escape"])]);
+        assert_eq!(picked, None);
+        // Put B back where it was.
+        xdotool(&args(&[
+            "windowmove",
+            &b.id.to_string(),
+            &b.x.to_string(),
+            &b.y.to_string(),
+        ]));
     }
 }
 
@@ -4199,6 +4609,16 @@ impl StartRecordingError {
             // the user ("Update Windows…"), so show that alone.
             None => match crate::capture::failure::of(err) {
                 Some(failure) => Self::message(crate::i18n::localize_message(failure.message())),
+                None if err
+                    .chain()
+                    .any(|cause| cause.is::<crate::recording::DiskSpaceRefusal>()) =>
+                {
+                    // The recorder offers another drive for this one.
+                    Self {
+                        code: Some("disk_space".to_string()),
+                        ..Self::message(format!("{err:#}"))
+                    }
+                }
                 // Otherwise keep the full context chain. These are local
                 // failures ("open ffmpeg MP4 encoder: …") where the
                 // breadcrumbs are the only diagnostic the user can forward.
@@ -4228,7 +4648,9 @@ pub async fn start_recording(
     // the capture paths.
     intent: Option<crate::recording_intent::RecordingIntentDto>,
 ) -> Result<RecordingId, StartRecordingError> {
-    crate::capture::ensure_supported().map_err(StartRecordingError::message)?;
+    crate::capture::ensure_supported_async()
+        .await
+        .map_err(StartRecordingError::message)?;
     let local = mode == Some(crate::types::RecordingMode::Local);
     let token = if local {
         crate::local::preflight_new_recording(&app)
@@ -4298,16 +4720,18 @@ pub async fn start_recording(
 /// `start_recording.audio.mic_device_id`.
 #[tauri::command]
 pub async fn list_audio_input_devices() -> Result<Vec<AudioDeviceDto>, String> {
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Err(crate::unsupported_on_this_platform("Audio capture"))
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     tokio::task::spawn_blocking(|| {
         #[cfg(target_os = "macos")]
         let rows = crate::capture::audio::list_input_devices();
         #[cfg(target_os = "windows")]
         let rows = crate::capture::windows::list_input_devices();
+        #[cfg(target_os = "linux")]
+        let rows = crate::capture::linux::list_input_devices();
 
         rows.map(|rows| {
             rows.into_iter()
@@ -4363,7 +4787,24 @@ pub async fn check_microphone_input(
         })
         .map_err(|e| format!("{e:#}"))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::capture::linux::check_input_signal_with_updates(
+            device_id.as_deref(),
+            std::time::Duration::from_millis(1_200),
+            move |level| {
+                let _ = app.emit(crate::types::EVENT_MIC_CHECK_LEVEL, level);
+            },
+        )
+        .await
+        .map(|check| MicSignalCheckDto {
+            device_name: check.device_name,
+            level: check.level,
+            has_input: check.has_input,
+        })
+        .map_err(|e| format!("{e:#}"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (app, device_id);
         Err(crate::unsupported_on_this_platform("Capture"))
@@ -5149,6 +5590,7 @@ fn ensure_dev_e2e_cursor_sidecars(
         window_title: Some("Synthetic Cursor Track".to_string()),
         controlled_evidence: Some("synthetic-cursor-e2e".to_string()),
         window_capture: None,
+        clipy_ui_recorded: Vec::new(),
     };
     crate::recording::write_cursor_sidecars(
         &recording.local_file_path,
@@ -5927,6 +6369,23 @@ pub(crate) fn show_in_dock_enabled(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether this computer's app records the screen: false only on macOS
+/// below 13, where ScreenCaptureKit starts and then sends no frame (every
+/// `no_screen_frames` take on 12.7.6). The recorder shows a note pointing at
+/// the Chrome extension and the web recorder there, before Start. Same check
+/// as the first-frame guard in `recording.rs`.
+#[tauri::command]
+pub fn mac_app_records_screen() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        cidre::api::macos_available("13.0")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 #[tauri::command]
 pub fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
     Ok(AppSettings {
@@ -6025,6 +6484,8 @@ pub async fn update_hotkey(app: AppHandle, hotkey: String) -> Result<(), String>
     if let Some(old_sc) = old_sc.filter(|old| *old != new_sc) {
         let _ = app.global_shortcut().unregister(old_sc);
     }
+    #[cfg(target_os = "linux")]
+    crate::rebind_wayland_portal_hotkey(&hotkey);
     crate::recorder_actions::init(&app, &hotkey);
     Ok(())
 }

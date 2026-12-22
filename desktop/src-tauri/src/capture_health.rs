@@ -49,7 +49,11 @@ pub(crate) fn upload_source_platform() -> &'static str {
     {
         "windows"
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        "linux"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         "mac"
     }
@@ -137,6 +141,32 @@ pub(crate) struct CaptureHealthReport {
     /// What ScreenCaptureKit sent (`health.screen_capture`). Mac screen
     /// takes only.
     pub screen_capture: Option<crate::capture::stream_health::ScreenCaptureReport>,
+    /// The H.264 encoder the take used (`h264_nvenc`, `libx264`, ...).
+    pub video_encoder: Option<&'static str>,
+    /// Video timestamps the encoder corrected: frame PTS that tied or went
+    /// back, and packets whose dts did not increase or whose pts was behind
+    /// their dts (`encoder::sanitize_video_ts`).
+    pub video_ts_corrections: Option<u64>,
+    /// Video packets the muxer still refused and that were skipped.
+    pub video_packets_dropped: Option<u64>,
+}
+
+impl CaptureHealthReport {
+    /// The encoder fields as flat keys for a funnel event. Each must be on
+    /// the server's recording-journey allowlist.
+    pub(crate) fn encoder_measures(&self) -> Vec<(&'static str, serde_json::Value)> {
+        let mut out = Vec::new();
+        if let Some(name) = self.video_encoder {
+            out.push(("video_encoder", serde_json::json!(name)));
+        }
+        if let Some(count) = self.video_ts_corrections {
+            out.push(("video_ts_corrections", serde_json::json!(count)));
+        }
+        if let Some(count) = self.video_packets_dropped {
+            out.push(("video_packets_dropped", serde_json::json!(count)));
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -211,6 +241,9 @@ pub(crate) fn apply_capture_health(diagnostics: &mut serde_json::Value, report: 
     }
     if let Some(screen) = &report.screen_capture {
         health["screen_capture"] = screen.to_json();
+    }
+    for (key, value) in report.encoder_measures() {
+        health[key] = value;
     }
 }
 
@@ -290,9 +323,23 @@ mod tests {
                 rejected_frames: 0,
                 rescaled_frames: 0,
             }),
+            video_encoder: Some("h264_nvenc"),
+            video_ts_corrections: Some(7),
+            video_packets_dropped: Some(1),
         };
 
         apply_capture_health(&mut diagnostics, &report);
+        assert_eq!(diagnostics["health"]["video_encoder"], "h264_nvenc");
+        assert_eq!(diagnostics["health"]["video_ts_corrections"], 7);
+        assert_eq!(diagnostics["health"]["video_packets_dropped"], 1);
+        assert_eq!(
+            report.encoder_measures(),
+            vec![
+                ("video_encoder", serde_json::json!("h264_nvenc")),
+                ("video_ts_corrections", serde_json::json!(7)),
+                ("video_packets_dropped", serde_json::json!(1)),
+            ]
+        );
 
         assert_eq!(diagnostics["health"]["source_video_frames"], 120);
         assert_eq!(diagnostics["health"]["last_source_frame_ms"], 4_000);

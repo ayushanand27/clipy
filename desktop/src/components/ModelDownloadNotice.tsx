@@ -3,12 +3,13 @@ import { useTranslations } from "use-intl";
 import {
   declineModelAutoDownload,
   dismissModelAutoDownloadNotice,
+  getClipyTranscription,
   getModelAutoDownload,
   onModelAutoDownload,
   onTranscriptionModelProgress,
   type ModelAutoDownloadDto,
 } from "../lib/bridge";
-import { isWindows } from "../lib/platform";
+import { deviceName, hasAppleSpeech } from "../lib/platform";
 
 function megabytes(bytes: number): string {
   return `${Math.round(bytes / 1_000_000)} MB`;
@@ -46,12 +47,17 @@ export function ModelDownloadNotice({
   const t = useTranslations("desktop.modelNotice");
   const [status, setStatus] = useState<ModelAutoDownloadDto | null>(null);
   const [fraction, setFraction] = useState<number | null>(null);
+  // Clipy cloud transcribes until the model is in, for someone starting out.
+  const [cloud, setCloud] = useState(false);
 
   useEffect(() => {
     let disposed = false;
     const offs: Array<() => void> = [];
     getModelAutoDownload()
       .then((s) => !disposed && setStatus(s))
+      .catch(() => {});
+    getClipyTranscription()
+      .then((clipy) => !disposed && setCloud(clipy.supported && clipy.on))
       .catch(() => {});
     void onModelAutoDownload((s) => {
       if (disposed) return;
@@ -119,14 +125,20 @@ export function ModelDownloadNotice({
       </button>
       <p className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-flash-600">{t("eyebrow")}</p>
       {kind === "finished" ? (
-        <p className="mt-1 pr-6 text-[12.5px] leading-snug text-ink-text">{t(isWindows ? "finishedWindows" : "finished", { model: model.label })}</p>
+        <p className="mt-1 pr-6 text-[12.5px] leading-snug text-ink-text">{t(hasAppleSpeech ? "finished" : "finishedWindows", { model: model.label, device: deviceName })}</p>
       ) : (
         <>
           <p className="mt-0.5 pr-6 text-[13.5px] font-semibold tracking-[-0.01em] text-ink-text">
             {t("downloadingTitle", { model: model.label })}
           </p>
           <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
-            {paused ?? t(isWindows ? "downloadingBodyWindows" : "downloadingBody", { size: megabytes(model.sizeBytes) })}
+            {paused ?? t(hasAppleSpeech ? "downloadingBody" : "downloadingBodyWindows", { size: megabytes(model.sizeBytes), device: deviceName })}
+            {/* The model only becomes the engine once it is complete
+                (`chosen_model` in transcription_models.rs), so say what
+                transcribes until then: Clipy's online transcription while
+                Clipy cloud is in use (Windows, Linux, and a Mac starting
+                out), Apple Speech otherwise. */}
+            {status.engine === "apple" && <> {t(hasAppleSpeech && !cloud ? "meanwhile" : "meanwhileOnline")}</>}
           </p>
           <div className="mt-2 flex items-center gap-2.5">
             <div

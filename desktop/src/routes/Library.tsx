@@ -4,6 +4,8 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useFormatter, useTranslations } from "use-intl";
 import { ClipyMark } from "../components/ClipyWordmark";
+import { LocalGenerate } from "../components/LocalGenerate";
+import { UploadToClipy } from "../components/UploadToClipy";
 import { Icon, type IconName } from "../components/recorder/ui";
 import {
   exportLocalRecordingZip,
@@ -12,13 +14,16 @@ import {
   readLocalRecording,
   revealLocalRecordingFile,
   saveLocalRecordingVideo,
+  searchLocalLibrary,
   type LocalLibraryRowDto,
   type LocalRecordingDto,
 } from "../lib/bridge";
+import { formatLocalRecordingBytes } from "../lib/byteSize";
 import { LOCAL_EDITION } from "../lib/edition";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isMacOS, isWindows } from "../lib/platform";
 import { followSystemLook } from "../lib/recorderLook";
 import { groupTranscriptLines } from "../lib/transcriptLines";
+import { useRecordingVideoSrc } from "../lib/recordingVideo";
 
 /**
  * The Local library window (`#library`): every local recording on this Mac
@@ -51,12 +56,6 @@ export function clock(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
-}
-
 /**
  * The name Save video and Export suggest: the agent's title when there is
  * one, then a sortable date, so three recordings sent together are three
@@ -69,12 +68,94 @@ export function suggestedName(row: { title: string | null; updatedAtMs: number }
   return `${row.title?.trim() || "Clipy recording"} ${stamp}`;
 }
 
-/** Does the row match every word of the search, in its title or what was said? */
-export function matchesQuery(row: LocalLibraryRowDto, query: string): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+/**
+ * Lower case, curly quotes made straight, white space collapsed. Rust's
+ * `normalize_search` (`local/library.rs`) does the same; keep them in step.
+ */
+export function normalizeSearch(text: string): string {
+  return text
+    .replace(/[‘’ʼ]/g, "'")
+    .replace(/[“”]/g, '"')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The words of a search, as both sides number them. */
+function searchWords(query: string): string[] {
+  return normalizeSearch(query).split(" ").filter(Boolean);
+}
+
+/**
+ * Does the row match every word of the search. Each word may be in what the
+ * row shows (its title, the first words of the transcript, and `shown`: the
+ * time and day the list names it by) or in `found`, the positions of the
+ * words Rust found in the whole transcript and key moments
+ * (`searchLocalLibrary`), since the polled list does not carry them. A query
+ * can mix the two: "today safari".
+ */
+export function matchesQuery(
+  row: LocalLibraryRowDto,
+  query: string,
+  shown = "",
+  found: ReadonlySet<number> = new Set(),
+): boolean {
+  const words = searchWords(query);
   if (words.length === 0) return true;
-  const haystack = `${row.title ?? ""} ${row.preview ?? ""}`.toLowerCase();
-  return words.every((word) => haystack.includes(word));
+  const haystack = normalizeSearch(`${row.title ?? ""} ${row.preview ?? ""} ${shown}`);
+  return words.every((word, at) => found.has(at) || haystack.includes(word));
+}
+
+/** How long typing has to pause before the whole-library search runs. */
+const SEARCH_DEBOUNCE_MS = 150;
+
+/**
+ * What the whole-library search can match changes when a recording is
+ * added, removed, or gets its transcript or moments (its stage, moment count
+ * or update time moves), so the search runs again on any of those.
+ */
+export function searchRevision(rows: LocalLibraryRowDto[] | null): string {
+  return (rows ?? [])
+    .map((row) => `${row.id}:${row.stage}:${row.momentCount}:${row.updatedAtMs}:${row.preview?.length ?? 0}`)
+    .join("|");
+}
+
+/**
+ * For each recording the whole-library search found words in, the positions
+ * of those words; null while it has not answered for this exact query (or
+ * there is none). Runs again when `revision` changes, so a take that finishes
+ * transcribing during a search is found too, and keeps the last answer for
+ * the query meanwhile. A failed search leaves only what the rows themselves
+ * match.
+ */
+export function useLibrarySearch(
+  query: string,
+  revision: string,
+): { hits: Map<string, Set<number>> | null; pending: boolean } {
+  const [result, setResult] = useState<{ query: string; hits: Map<string, Set<number>> } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const trimmed = normalizeSearch(query);
+  useEffect(() => {
+    if (!trimmed) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      searchLocalLibrary(trimmed)
+        .then((found) => {
+          if (live) setResult({ query: trimmed, hits: new Map(found.map((hit) => [hit.id, new Set(hit.words)])) });
+        })
+        .catch(() => {
+          if (live) setFailed(trimmed);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [trimmed, revision]);
+  if (!trimmed) return { hits: null, pending: false };
+  if (result?.query === trimmed) return { hits: result.hits, pending: false };
+  return { hits: null, pending: failed !== trimmed };
 }
 
 function fileName(path: string): string {
@@ -162,7 +243,16 @@ export default function Library() {
     document.title = t("title");
   }, [t]);
 
-  const visible = useMemo(() => (rows ?? []).filter((row) => matchesQuery(row, query)), [rows, query]);
+  const revision = useMemo(() => searchRevision(rows), [rows]);
+  const search = useLibrarySearch(query, revision);
+  const visible = useMemo(
+    () =>
+      (rows ?? []).filter((row) => {
+        const shown = `${shownTime(format, row.updatedAtMs)} ${dayLabel(t, format, row.updatedAtMs)}`;
+        return matchesQuery(row, query, shown, search.hits?.get(row.id));
+      }),
+    [rows, query, search.hits, format, t],
+  );
   const selected = visible.find((row) => row.id === selectedId) ?? visible[0] ?? null;
   const total = (rows ?? []).reduce((sum, row) => sum + row.bytes, 0);
 
@@ -208,7 +298,7 @@ export default function Library() {
             <h1 data-tauri-drag-region className="text-[15px] font-semibold leading-tight">{t("title")}</h1>
             {rows && (
               <p data-tauri-drag-region className="truncate text-[12px] text-ink-secondary">
-                {t("subtitle", { count: rows.length, size: formatBytes(total), device: deviceName })}
+                {t("subtitle", { count: rows.length, size: formatLocalRecordingBytes(total), device: deviceName })}
               </p>
             )}
           </div>
@@ -237,11 +327,18 @@ export default function Library() {
       {rows && rows.length === 0 && <EmptyState />}
       {rows && rows.length > 0 && (
         <div className="grid min-h-0 flex-1 grid-cols-[340px_minmax(0,1fr)]">
-          <RecordingList rows={visible} query={query} selectedId={selected?.id ?? null} onSelect={setSelectedId} format={format} />
+          <RecordingList
+            rows={visible}
+            query={query}
+            searching={search.pending}
+            selectedId={selected?.id ?? null}
+            onSelect={setSelectedId}
+            format={format}
+          />
           <section className="min-w-0 overflow-y-auto">
             {selected ? (
               <RecordingDetail key={selected.id} row={selected} onChanged={refresh} />
-            ) : (
+            ) : search.pending ? null : (
               <p className="mt-24 text-center text-[14px] text-ink-secondary">{t("noMatch", { query })}</p>
             )}
           </section>
@@ -253,24 +350,38 @@ export default function Library() {
 
 type Formatter = ReturnType<typeof useFormatter>;
 
+/** The time a row is named by when it has no title (see `RecordingRow`). */
+function shownTime(format: Formatter, ms: number): string {
+  return format.dateTime(new Date(ms), { hour: "numeric", minute: "2-digit" });
+}
+
 export function dayLabel(t: ReturnType<typeof useTranslations<"desktop.library">>, format: Formatter, ms: number): string {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
   if (ms >= start.getTime()) return t("today");
   const yesterday = new Date(start.getFullYear(), start.getMonth(), start.getDate() - 1);
   if (ms >= yesterday.getTime()) return t("yesterday");
-  return format.dateTime(new Date(ms), { weekday: "long", month: "long", day: "numeric" });
+  const date = new Date(ms);
+  return format.dateTime(
+    date,
+    date.getFullYear() === start.getFullYear()
+      ? { weekday: "long", month: "long", day: "numeric" }
+      : { weekday: "long", month: "long", day: "numeric", year: "numeric" },
+  );
 }
 
 function RecordingList({
   rows,
   query,
+  searching,
   selectedId,
   onSelect,
   format,
 }: {
   rows: LocalLibraryRowDto[];
   query: string;
+  /** The whole-library search has not answered yet: no "no match" until it has. */
+  searching: boolean;
   selectedId: string | null;
   onSelect: (id: string) => void;
   format: Formatter;
@@ -292,7 +403,7 @@ function RecordingList({
   return (
     <aside data-library-list aria-label={t("title")} className="flex min-h-0 flex-col border-r border-subtle bg-surface">
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-        {rows.length === 0 && <p className="px-2 py-8 text-center text-[13px] text-ink-secondary">{t("noMatch", { query })}</p>}
+        {rows.length === 0 && !searching && <p className="px-2 py-8 text-center text-[13px] text-ink-secondary">{t("noMatch", { query })}</p>}
         {groups.map((group) => (
           <div key={group.label}>
             <h2 className="sticky top-0 z-[1] bg-surface/95 px-2 pb-1.5 pt-4 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted backdrop-blur">
@@ -360,7 +471,7 @@ function RecordingRow({
 }) {
   const t = useTranslations("desktop.library");
   const status = statusOf(row);
-  const time = format.dateTime(new Date(row.updatedAtMs), { hour: "numeric", minute: "2-digit" });
+  const time = shownTime(format, row.updatedAtMs);
   return (
     <button
       ref={buttonRef}
@@ -378,13 +489,14 @@ function RecordingRow({
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[status]}`} aria-hidden />
           <span className="truncate text-[13px] font-semibold">{row.title ?? time}</span>
           {row.kept && <Icon name="starFilled" size={12} className="shrink-0 text-spark-500" />}
+          {row.cloud && <Icon name="cloudUpload" size={12} className="shrink-0 text-flash-600" />}
         </div>
         <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-ink-secondary">
           {row.preview ?? (status === "ready" ? t("transcript.empty") : t(`status.${status}`))}
         </p>
         <p className="mt-1 truncate text-[11px] text-ink-muted">
           {row.title ? `${time} · ` : ""}
-          {formatBytes(row.bytes)}
+          {formatLocalRecordingBytes(row.bytes)}
           {row.momentCount > 0 ? ` · ${t("moments", { count: row.momentCount })}` : ""}
         </p>
       </div>
@@ -478,8 +590,12 @@ type Toast = { name: string; path: string } | { error: string };
 function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChanged: () => void }) {
   const t = useTranslations("desktop.library");
   const tLocal = useTranslations("desktop.local");
+  const tc = useTranslations("desktop.cloudUpload");
   const format = useFormatter();
   const { recording, missing } = useRecording(row);
+  // The take's folder can be selected before its MP4 exists (while it is
+  // recording): ask again once the library sees the file, or it changes.
+  const videoSrc = useRecordingVideoSrc(row.videoPath ? recording?.videoPath : null, row.updatedAtMs);
   const status = statusOf(row);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [position, setPosition] = useState(0);
@@ -506,7 +622,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
 
   const heading = row.title ?? t("untitled", { date: format.dateTime(new Date(row.updatedAtMs), { dateStyle: "medium", timeStyle: "short" }) });
   const done = status === "ready" || status === "failed";
-  const revealLabel = isWindows ? t("actions.showInExplorer") : t("actions.showInFinder");
+  const revealLabel = byPlatform({ mac: t("actions.showInFinder"), windows: t("actions.showInExplorer"), linux: t("actions.showInFolder") });
 
   const seek = (ms: number) => {
     const video = videoRef.current;
@@ -580,7 +696,7 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-secondary">
             <StatusPill status={status} />
             {row.durationMs > 0 && <Fact icon="video">{clock(row.durationMs)}</Fact>}
-            <Fact icon="library">{formatBytes(row.bytes)}</Fact>
+            <Fact icon="library">{formatLocalRecordingBytes(row.bytes)}</Fact>
             {frames.length > 0 && <Fact icon="photo">{t("moments", { count: frames.length })}</Fact>}
             {row.origin !== "user" && <Fact icon={row.origin === "agent" ? "sparkle" : "mic"}>{t(`origin.${row.origin}`)}</Fact>}
             {expiry && <Fact icon={row.kept ? "starFilled" : "info"}>{expiry}</Fact>}
@@ -661,8 +777,11 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           </div>
         ) : recording ? (
           <video
+            // A take selected while it records loaded the growing file's
+            // length; start the player over once the file is sealed.
+            key={row.sealed ? "sealed" : "live"}
             ref={videoRef}
-            src={convertFileSrc(recording.videoPath)}
+            src={videoSrc}
             controls
             playsInline
             preload="metadata"
@@ -720,6 +839,21 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           <TranscriptLines lines={lines} active={activeLine} onSeek={seek} empty={done ? t("transcript.empty") : t("transcript.pending")} />
         </section>
         <aside className="space-y-4">
+          {!LOCAL_EDITION && (
+            <InfoCard icon="cloudUpload" title={tc("title")}>
+              <p>{tc("body", { device: deviceName })}</p>
+              <div className="mt-3">
+                <UploadToClipy
+                  id={row.id}
+                  cloud={row.cloud}
+                  uploading={row.uploading}
+                  sealed={row.sealed}
+                  videoBytes={row.videoBytes}
+                  onUploaded={onChanged}
+                />
+              </div>
+            </InfoCard>
+          )}
           <InfoCard icon="sparkle" title={t("agent.title")}>
             <p>{t("agent.body", { device: deviceName })}</p>
             {row.arecPath && (
@@ -739,6 +873,18 @@ function RecordingDetail({ row, onChanged }: { row: LocalLibraryRowDto; onChange
           </InfoCard>
         </aside>
       </div>
+
+      {/* Generate needs Clipy's servers, so the local edition leaves it out. */}
+      {!LOCAL_EDITION && done && recording && (
+        <LocalGenerate
+          key={row.id}
+          id={row.id}
+          directory={recording.directory}
+          baseName={suggestedName(row)}
+          onSaved={(file) => setToast({ name: fileName(file.path), path: file.path })}
+          onError={(error) => setToast({ error })}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-6 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-full bg-[#0a0d16] py-2 pl-4 pr-2 text-[13px] text-white shadow-modal animate-fade-up">

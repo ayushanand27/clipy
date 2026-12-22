@@ -21,12 +21,14 @@ use scap_screencapturekit::{
 use super::sck_stream::{SckStream, StreamSample};
 use super::stream_health::ScreenStreamStats;
 
+use super::display_follow::{self, DisplayBounds, FollowDecider, SharedFollowedDisplay};
 use crate::cursor_track::{
     content_placement_in_output, CaptureViewport, ContentPlacement, SharedContentPlacement,
 };
 use crate::types::{
     CaptureSourceDto, CaptureSourcesDto, DisplayInfoDto, WindowCaptureModeDto, WindowInfoDto,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -171,6 +173,239 @@ pub struct WindowFollow {
     pub content: SharedContentPlacement,
 }
 
+/// A Show take follows the pointer between displays: the follower writes
+/// the display the stream records now, the capture callback where SCK drew
+/// it in the frame.
+pub struct DisplayFollow {
+    pub display: SharedFollowedDisplay,
+    pub content: SharedContentPlacement,
+}
+
+/// The display containing a global point (logical points, top-left origin),
+/// as CoreGraphics reports it.
+pub fn display_at_point(x: f64, y: f64) -> Option<u32> {
+    #[repr(C)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGGetDisplaysWithPoint(
+            point: CGPoint,
+            max_displays: u32,
+            displays: *mut u32,
+            matching: *mut u32,
+        ) -> i32;
+    }
+    let mut display = 0u32;
+    let mut count = 0u32;
+    // SAFETY: room for exactly the one display asked for.
+    let err = unsafe { CGGetDisplaysWithPoint(CGPoint { x, y }, 1, &mut display, &mut count) };
+    (err == 0 && count == 1).then_some(display)
+}
+
+/// The display with the menu bar.
+pub fn main_display_id() -> u32 {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+    }
+    // SAFETY: no arguments, always answers.
+    unsafe { CGMainDisplayID() }
+}
+
+fn display_bounds(display: &cidre::sc::Display) -> DisplayBounds {
+    let frame = display.frame();
+    let (width, height) = display_logical_size(display);
+    DisplayBounds {
+        x: frame.origin.x,
+        y: frame.origin.y,
+        width,
+        height,
+    }
+}
+
+/// Stops the follower when the capture stops or is dropped.
+pub struct DisplayFollower {
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for DisplayFollower {
+    fn drop(&mut self) {
+        display_follow::with_recorded(|recorded| {
+            self.stop.store(true, Ordering::SeqCst);
+            *recorded = None;
+        });
+    }
+}
+
+/// Watches the pointer and moves the stream to the display it rests on
+/// (`display_follow::FollowDecider`). The filter changes in place, so the
+/// frame size, the encoder and the file stay as they are.
+fn spawn_display_follower(
+    stream: arc::R<cidre::sc::Stream>,
+    start_id: u32,
+    followed: SharedFollowedDisplay,
+) -> Option<DisplayFollower> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    display_follow::set_recorded(Some(*followed.lock()));
+    let spawned = std::thread::Builder::new()
+        .name("clipy-display-follow".to_string())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let mut decider = FollowDecider::new(start_id);
+            while !stop_thread.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(display_follow::POLL_MS));
+                if stop_thread.load(Ordering::Relaxed) {
+                    break;
+                }
+                let now_ms = started.elapsed().as_millis() as u64;
+                let under = crate::cursor_track::current_cursor_position()
+                    .and_then(|(x, y)| display_at_point(f64::from(x), f64::from(y)));
+                let Some(target) = decider.observe(now_ms, under) else {
+                    continue;
+                };
+                let from = decider.current();
+                match objc2::rc::autoreleasepool(|_| switch_stream_display(&stream, target)) {
+                    Ok(bounds) => {
+                        let stopped = display_follow::with_recorded(|recorded| {
+                            let stopped = stop_thread.load(Ordering::SeqCst);
+                            if !stopped {
+                                *recorded = Some(bounds);
+                            }
+                            stopped
+                        });
+                        if stopped {
+                            break;
+                        }
+                        decider.switched(target);
+                        *followed.lock() = bounds;
+                        tracing::info!(
+                            from,
+                            to = target,
+                            "show take follows the pointer to another display"
+                        );
+                    }
+                    Err(err) => {
+                        decider.failed(now_ms);
+                        tracing::warn!(
+                            from,
+                            to = target,
+                            "show take could not move to another display: {err:#}"
+                        );
+                    }
+                }
+            }
+        });
+    match spawned {
+        Ok(_) => Some(DisplayFollower { stop }),
+        Err(err) => {
+            display_follow::set_recorded(None);
+            tracing::warn!("display follower did not start: {err}");
+            None
+        }
+    }
+}
+
+/// Starts fetching ScreenCaptureKit's shareable content in the background,
+/// so a Show take that starts in the next moment does not wait for it.
+/// Called from the Talk key watcher while the Show key is down; returns at
+/// once and never prompts (it does nothing without Screen Recording access).
+pub fn warm_shareable_content() {
+    content_warmup::warm();
+}
+
+/// A Show take's shareable content, fetched when its key went down. The
+/// snapshot is only used for a display take, which reads nothing but the
+/// display list, and only for a moment after it was fetched; a window take
+/// always fetches afresh, since its window may have just opened or moved.
+mod content_warmup {
+    use cidre::{arc, sc};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// How long a fetched snapshot may stand in for a fresh one.
+    const FRESH: Duration = Duration::from_millis(2_000);
+    /// The key watcher asks on every poll while the key is held; a new
+    /// fetch starts at most this often.
+    const REFETCH_AFTER: Duration = Duration::from_millis(1_000);
+
+    static FETCHING: AtomicBool = AtomicBool::new(false);
+    /// `arc::R<ShareableContent>` is `Send` (cidre marks the class `Send`),
+    /// so the snapshot can be handed from the fetching thread to the start.
+    /// It is taken out, never shared, so only one take ever reads it.
+    static WARM: Mutex<Option<(Instant, arc::R<sc::ShareableContent>)>> = Mutex::new(None);
+
+    pub(super) fn warm() {
+        if WARM
+            .lock()
+            .ok()
+            .is_some_and(|warm| warm.as_ref().is_some_and(|(at, _)| at.elapsed() < REFETCH_AFTER))
+        {
+            return;
+        }
+        if FETCHING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if !super::has_permission() {
+            FETCHING.store(false, Ordering::Release);
+            return;
+        }
+        // Its own thread: the fetch's future is not `Send`, and the key
+        // watcher must never wait on it.
+        let spawned = std::thread::Builder::new()
+            .name("clipy-sck-warm".into())
+            .spawn(|| {
+                match tauri::async_runtime::block_on(sc::ShareableContent::current()) {
+                    Ok(content) => {
+                        if let Ok(mut warm) = WARM.lock() {
+                            *warm = Some((Instant::now(), content));
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!("screen capture warm-up fetch failed: {error:?}");
+                    }
+                }
+                FETCHING.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            FETCHING.store(false, Ordering::Release);
+        }
+    }
+
+    /// The snapshot, when one was fetched within `FRESH`. Taken out either
+    /// way, so a stale one is never used later.
+    pub(super) fn take_fresh() -> Option<arc::R<sc::ShareableContent>> {
+        let (at, content) = WARM.lock().ok()?.take()?;
+        (at.elapsed() < FRESH).then_some(content)
+    }
+}
+
+fn switch_stream_display(stream: &cidre::sc::Stream, id: u32) -> Result<DisplayBounds> {
+    tauri::async_runtime::block_on(async {
+        let content = cidre::sc::ShareableContent::current()
+            .await
+            .map_err(|e| anyhow!("screen capture content fetch: {e:?}"))?;
+        let display = content
+            .displays()
+            .iter()
+            .find(|d| d.display_id().0 == id)
+            .ok_or_else(|| anyhow!("display {id} not found in ShareableContent"))?
+            .retained();
+        let empty_windows = cidre::ns::Array::<cidre::sc::Window>::new();
+        let filter =
+            cidre::sc::ContentFilter::with_display_excluding_windows(&display, &empty_windows);
+        stream
+            .update_content_filter(&filter)
+            .await
+            .map_err(|e| anyhow!("update content filter: {e:?}"))?;
+        Ok(display_bounds(&display))
+    })
+}
+
 fn even_u32(value: f64) -> u32 {
     (value.round() as u32).max(2) & !1
 }
@@ -290,12 +525,15 @@ pub struct ScreenCaptureHandles {
     pub capture: Option<CaptureViewport>,
     /// Set for a window-only recording, whose viewport moves with the window.
     pub window_follow: Option<WindowFollow>,
+    /// Set for a Show take, whose viewport moves to the display the user
+    /// points at.
+    pub display_follow: Option<DisplayFollow>,
     /// What the ScreenCaptureKit stream sent. `None` for a camera take.
     pub stream_stats: Option<Arc<ScreenStreamStats>>,
 }
 
 pub enum ScreenCapturer {
-    Screen(SckStream),
+    Screen(SckStream, Option<DisplayFollower>),
     Camera(super::camera::CameraCapturer),
 }
 
@@ -425,6 +663,7 @@ impl ScreenCapturer {
         source: Option<&CaptureSourceDto>,
         max_height: Option<u32>,
         window_capture: WindowCaptureModeDto,
+        follow_pointer: bool,
     ) -> Result<(Self, ScreenCaptureHandles)> {
         if let Some(CaptureSourceDto::Camera { device_id }) = source {
             let (camera, handles) =
@@ -443,11 +682,26 @@ impl ScreenCapturer {
             );
         }
 
-        let content = cidre::sc::ShareableContent::current()
-            .await
-            .map_err(|e| classify_sck_error("screen capture content fetch", format!("{e:?}")))?;
+        // A display take may use the snapshot fetched when the Show key went
+        // down (`warm_shareable_content`), as long as it lists the display.
+        let warm = match source {
+            Some(CaptureSourceDto::Display { id }) => content_warmup::take_fresh()
+                .filter(|content| content.displays().iter().any(|d| d.display_id().0 == *id)),
+            _ => None,
+        };
+        let content = match warm {
+            Some(content) => content,
+            None => cidre::sc::ShareableContent::current()
+                .await
+                .map_err(|e| classify_sck_error("screen capture content fetch", format!("{e:?}")))?,
+        };
 
         let mut follow_window_id: Option<u32> = None;
+        // A Show take follows the pointer between displays. The filter is
+        // changed in place, which keeps the frame's shape only where SCK
+        // can keep a display's aspect ratio (macOS 14).
+        let follow_pointer = follow_pointer && cidre::api::macos_available("14.0");
+        let mut follow_display: Option<(u32, DisplayBounds)> = None;
         let (
             target,
             width,
@@ -569,6 +823,9 @@ impl ScreenCapturer {
                 );
                 let frame = display.frame();
                 let (logical_width, logical_height) = display_logical_size(&display);
+                if follow_pointer {
+                    follow_display = Some((*id, display_bounds(&display)));
+                }
                 (
                     filter,
                     width,
@@ -702,6 +959,16 @@ impl ScreenCapturer {
             // aspect ratio, which leaves bars that the content rect records.
             config.set_scales_to_fit(true);
         }
+        if follow_display.is_some() {
+            // Another display is fitted into this frame with bars, never
+            // stretched or cropped; the frames report where it went.
+            config.set_scales_to_fit(true);
+            // SAFETY: `follow_display` is only set after the macOS 14.0
+            // availability check above, which this selector requires.
+            unsafe {
+                config.set_preserves_aspect_ratio(true);
+            }
+        }
 
         // Bounded depth matches SCK's internal queue — anything deeper is
         // wasted memory, anything shallower risks the SCK dispatch queue
@@ -720,7 +987,8 @@ impl ScreenCapturer {
         let video_tx_cb = video_tx.clone();
         let sys_audio_tx_cb = sys_audio_tx.clone();
         let content_placement: SharedContentPlacement = Default::default();
-        let content_placement_cb = follow_window_id.map(|_| content_placement.clone());
+        let content_placement_cb = (follow_window_id.is_some() || follow_display.is_some())
+            .then(|| content_placement.clone());
         let (placement_width, placement_height) = (out_width as f64, out_height as f64);
         let stats_cb = stream_stats.clone();
         let callback = move |sample: StreamSample<'_>| match sample {
@@ -782,8 +1050,21 @@ impl ScreenCapturer {
             .await
             .map_err(|e| classify_sck_error("Capturer::start", format!("{e:?}")))?;
 
+        let mut follower = None;
+        let mut display_follow = None;
+        if let Some((id, bounds)) = follow_display {
+            let followed: SharedFollowedDisplay = Arc::new(parking_lot::Mutex::new(bounds));
+            follower = spawn_display_follower(capturer.stream(), id, followed.clone());
+            if follower.is_some() {
+                display_follow = Some(DisplayFollow {
+                    display: followed,
+                    content: content_placement.clone(),
+                });
+            }
+        }
+
         Ok((
-            Self::Screen(capturer),
+            Self::Screen(capturer, follower),
             ScreenCaptureHandles {
                 video_rx,
                 system_audio_rx: sys_audio_rx,
@@ -807,6 +1088,7 @@ impl ScreenCapturer {
                     window_id,
                     content: content_placement,
                 }),
+                display_follow,
                 stream_stats: Some(stream_stats),
             },
         ))
@@ -814,10 +1096,13 @@ impl ScreenCapturer {
 
     pub async fn stop(self) -> Result<()> {
         match self {
-            Self::Screen(capturer) => capturer
-                .stop()
-                .await
-                .map_err(|e| anyhow!("Capturer::stop failed: {e:?}")),
+            Self::Screen(capturer, follower) => {
+                drop(follower);
+                capturer
+                    .stop()
+                    .await
+                    .map_err(|e| anyhow!("Capturer::stop failed: {e:?}"))
+            }
             Self::Camera(camera) => camera.stop().await,
         }
     }

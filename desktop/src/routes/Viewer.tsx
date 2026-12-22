@@ -4,9 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useLocale, useTranslations } from "use-intl";
 import { ClipyWordmark } from "../components/ClipyWordmark";
 import { MeetingPanel, useMeeting } from "../components/MeetingPanel";
+import { UploadToClipy } from "../components/UploadToClipy";
 import { Icon } from "../components/recorder/ui";
 import { followSystemLook } from "../lib/recorderLook";
-import { isWindows } from "../lib/platform";
+import { byPlatform, deviceName } from "../lib/platform";
 import {
   findTranscriptMatches,
   groupTranscriptLines,
@@ -30,6 +31,7 @@ import {
   type LocalRecordingDto,
 } from "../lib/bridge";
 import { suggestedName } from "./Library";
+import { useRecordingVideoSrc } from "../lib/recordingVideo";
 
 function clock(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -99,6 +101,7 @@ export default function Viewer() {
   // doing that appears exactly where the behaviour was just experienced.
   const openedAutomatically = useMemo(() => params.get("auto") === "1", [params]);
   const [recording, setRecording] = useState<LocalRecordingDto | null>(null);
+  const videoSrc = useRecordingVideoSrc(recording?.videoPath);
   const [error, setError] = useState<string | null>(null);
   const [revealError, setRevealError] = useState<string | null>(null);
   const [revealing, setRevealing] = useState(false);
@@ -273,6 +276,11 @@ export default function Viewer() {
       const command = resolveViewerShortcut(e, { helpOpen: shortcutsOpen });
       if (!command) return;
 
+      if (command.type === "consume") {
+        e.preventDefault();
+        return;
+      }
+
       if (command.type === "closeHelp") {
         e.preventDefault();
         setShortcutsOpen(false);
@@ -432,7 +440,7 @@ export default function Viewer() {
     return (
       <main className="flex h-screen items-center justify-center bg-surface px-8 text-center text-ink-text">
         <div>
-          <p className="text-[18px] font-semibold">{isWindows ? t("notOnPC") : t("notOnMac")}</p>
+          <p className="text-[18px] font-semibold">{byPlatform({ mac: t("notOnMac"), windows: t("notOnPC"), linux: t("notOnDevice", { device: deviceName }) })}</p>
           <p className="mt-2 text-[14px] text-ink-secondary">{error}</p>
         </div>
       </main>
@@ -528,7 +536,7 @@ export default function Viewer() {
             {clock(recording.durationMs)}
             {hasTitle && dateText ? ` · ${dateText}` : ""}
             {recording.clickCount > 0 ? ` · ${t("clicks", { count: recording.clickCount })}` : ""}
-            {` · ${isWindows ? t("onThisPC") : t("onThisMac")}`}
+            {` · ${byPlatform({ mac: t("onThisMac"), windows: t("onThisPC"), linux: t("onThisDevice", { device: deviceName }) })}`}
           </p>
         </div>
         {recording.stage !== "ready" && (
@@ -536,6 +544,13 @@ export default function Viewer() {
             {recording.stage === "failed" ? t("processingFailed") : t("preparing")}
           </span>
         )}
+        <UploadToClipy
+          id={recording.id}
+          cloud={recording.cloud}
+          uploading={recording.uploading}
+          sealed={recording.sealed}
+          videoBytes={recording.videoBytes}
+        />
         <button type="button" onClick={() => void copyPath()} className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover">
           {copied ? t("copied") : t("copyArecPath")}
         </button>
@@ -554,7 +569,7 @@ export default function Viewer() {
           aria-describedby={revealError ? "recording-reveal-error" : undefined}
           className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover disabled:opacity-50"
         >
-          {isWindows ? t("showInExplorer") : t("showInFinder")}
+          {t(byPlatform({ mac: "showInFinder", windows: "showInExplorer", linux: "showInFolder" }))}
         </button>
         <button
           type="button"
@@ -645,7 +660,7 @@ export default function Viewer() {
         <section className="flex min-w-0 flex-1 flex-col bg-[#0a0d16] p-6">
           <video
             ref={videoRef}
-            src={convertFileSrc(recording.videoPath)}
+            src={videoSrc}
             controls
             playsInline
             onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime * 1000)}

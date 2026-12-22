@@ -71,6 +71,13 @@ fn is_running(dir: &Path) -> bool {
     RUNNING.lock().iter().any(|d| d == dir)
 }
 
+/// Whether any meeting is being worked on or waiting its turn. The updater
+/// waits for it: a restart would cut the notes short.
+#[allow(dead_code)]
+pub(crate) fn any_running() -> bool {
+    !RUNNING.lock().is_empty()
+}
+
 const INTERRUPTED: &str =
     "Clipy stopped before this meeting was finished. Choose Redo transcript to finish it.";
 const NOTES_INTERRUPTED: &str =

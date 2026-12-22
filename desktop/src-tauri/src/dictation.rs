@@ -34,6 +34,11 @@
 //! The pure parts (downmix, the 16 kHz buffer, live batching, the level
 //! meter, choosing whose words win) are std-only and tested on every
 //! platform; the capture and the pill are macOS only, like Talk.
+//!
+//! Linux (X11) shares Windows' capture: no live recognizer, the downloaded
+//! model transcribes the 16 kHz copy after the release. The microphone is
+//! opened through cpal's ALSA host (`linux_mic`), whose default device
+//! PipeWire and PulseAudio both serve.
 
 use serde_json::Value;
 
@@ -156,7 +161,7 @@ impl Pcm16k {
 /// audio, the audio up to that pause goes to the chosen model on a
 /// background thread, so the release only waits for the words after the
 /// last pause. Cuts fall inside a pause, so no word is split.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod ahead {
     use super::PCM_RATE;
@@ -247,18 +252,29 @@ pub(crate) mod ahead {
 
         /// Waits for the pieces already handed over, transcribes the rest,
         /// and joins them onto one timeline. Blocking.
-        pub(crate) fn finish(mut self, pcm: &[f32]) -> Result<Transcript, String> {
+        pub(crate) fn finish(self, pcm: &[f32]) -> Result<Transcript, String> {
+            self.finish_or_stop(pcm, &AtomicBool::new(false))
+        }
+
+        /// `finish`, given up as soon as `stop` is set: the piece in progress
+        /// and the tail see it, and no further piece starts.
+        pub(crate) fn finish_or_stop(mut self, pcm: &[f32], stop: &AtomicBool) -> Result<Transcript, String> {
             drop(self.jobs.take());
-            let mut parts = self
-                .join
-                .take()
-                .and_then(|join| join.join().ok())
-                .ok_or("the dictation transcriber stopped")?;
+            let join = self.join.take().ok_or("the dictation transcriber stopped")?;
+            while !join.is_finished() {
+                if stop.load(Ordering::SeqCst) {
+                    self.cancel.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let mut parts = join.join().map_err(|_| "the dictation transcriber stopped")?;
+            if stop.load(Ordering::SeqCst) {
+                return Err("transcription cancelled".into());
+            }
             let pieces = parts.len();
             let handed = self.handed.min(pcm.len());
             if pcm.len() - handed >= MIN_TAIL {
-                let never = AtomicBool::new(false);
-                let tail = transcription_models::transcribe(self.model, &pcm[handed..], &never, &self.words);
+                let tail = transcription_models::transcribe(self.model, &pcm[handed..], stop, &self.words);
                 parts.push((handed, tail));
             }
             tracing::info!(
@@ -271,7 +287,7 @@ pub(crate) mod ahead {
                 .into_iter()
                 .map(|(at, result)| result.map(|t| (at, t)))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(join_parts(parts))
+            complete_transcript(join_parts(parts))
         }
     }
 
@@ -299,6 +315,35 @@ pub(crate) mod ahead {
                 ((pause.start_sec + into) * rate) as usize
             })
             .find(|&cut| cut >= min && cut <= fresh.len())
+    }
+
+    /// Use complete background words, otherwise transcribe the whole audio once.
+    /// A failed recovery stays an error; partial text must not reach the paste path.
+    pub(crate) fn finish_or_transcribe(
+        ahead: Option<Ahead>,
+        pcm: &[f32],
+        whole: impl FnOnce(&[f32]) -> Result<Transcript, String>,
+    ) -> Result<Transcript, String> {
+        if let Some(ahead) = ahead {
+            match ahead.finish(pcm) {
+                Ok(transcript) => return Ok(transcript),
+                Err(error) => {
+                    tracing::warn!("dictation pieces failed, transcribing it whole: {error}");
+                }
+            }
+        }
+        whole(pcm).and_then(complete_transcript)
+    }
+
+    /// On-device models report failed speech pieces as gaps, not necessarily
+    /// as an error. Silence is skipped without a gap. Dictation cannot show
+    /// missing-audio markers in pasted text, so it requires a complete result.
+    fn complete_transcript(transcript: Transcript) -> Result<Transcript, String> {
+        if transcript.gaps.is_empty() {
+            Ok(transcript)
+        } else {
+            Err("the dictation model could not transcribe all of the audio".into())
+        }
     }
 
     /// Pieces transcribed separately, each starting `at` samples in, as one
@@ -360,6 +405,147 @@ pub(crate) mod ahead {
                 pcm.extend((0..n).map(|i| if speech { (i as f32 * 0.07).sin() * 0.5 } else { 0.0 }));
             }
             pcm
+        }
+
+        fn part(text: &str, failed: bool) -> Transcript {
+            Transcript {
+                segments: vec![Segment {
+                    start_ms: 0,
+                    end_ms: 1000,
+                    text: text.into(),
+                }],
+                engine: "local:english-words".into(),
+                language: Some("en".into()),
+                gaps: if failed {
+                    vec![Gap {
+                        start_ms: 1000,
+                        end_ms: 2000,
+                        reason: "the local model could not transcribe this part".into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+
+        // Finished background jobs, with all audio already handed over. No model is invoked.
+        fn finished(parts: Vec<Part>) -> Ahead {
+            Ahead {
+                model: ChosenModel::Sherpa(clipy_local_stt::LocalModelId::EnglishWords),
+                words: Arc::new(vec!["Clipy".into()]),
+                handed: PCM_RATE as usize * 8,
+                looked: PCM_RATE as usize * 8,
+                jobs: None,
+                join: Some(std::thread::spawn(move || parts)),
+                cancel: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
+        #[test]
+        fn failed_audio_in_successful_parts_reaches_whole_recording_fallback() {
+            let pcm = vec![0.0; PCM_RATE as usize * 8];
+            let parts = vec![
+                (0, Ok(part("First sentence.", false))),
+                (PCM_RATE as usize * 6, Ok(part("Partial sentence.", true))),
+            ];
+            let mut retried = false;
+            let result = finish_or_transcribe(Some(finished(parts)), &pcm, |whole_pcm| {
+                assert_eq!(whole_pcm, pcm.as_slice());
+                retried = true;
+                Ok::<_, String>(part("First sentence. Complete second sentence.", false))
+            })
+            .unwrap();
+            assert!(
+                retried,
+                "failed audio must trigger the existing whole-recording fallback"
+            );
+            assert!(result.gaps.is_empty());
+            assert_eq!(
+                result.segments[0].text,
+                "First sentence. Complete second sentence."
+            );
+        }
+
+        #[test]
+        fn complete_background_transcription_does_not_retry() {
+            let pcm = vec![0.0; PCM_RATE as usize * 8];
+            let result = finish_or_transcribe(
+                Some(finished(vec![(0, Ok(part("Complete sentence.", false)))])),
+                &pcm,
+                |_| -> Result<Transcript, String> { panic!("unexpected retry") },
+            )
+            .unwrap();
+            assert_eq!(result.segments[0].text, "Complete sentence.");
+        }
+
+        #[test]
+        fn silence_without_failed_audio_is_a_complete_result() {
+            let silence = Transcript {
+                segments: vec![],
+                engine: "local:english-words".into(),
+                language: None,
+                gaps: vec![],
+            };
+            assert_eq!(complete_transcript(silence.clone()).unwrap(), silence);
+            let joined = finished(vec![(0, Ok(silence))])
+                .finish(&vec![0.0; PCM_RATE as usize * 8])
+                .unwrap();
+            assert!(joined.segments.is_empty());
+            assert!(joined.gaps.is_empty());
+        }
+
+        #[test]
+        fn incomplete_or_failed_whole_recovery_is_not_accepted() {
+            for recovery in [
+                Ok(part("Still incomplete.", true)),
+                Err("decoder failed".into()),
+            ] {
+                let mut retries = 0;
+                let result = finish_or_transcribe(
+                    Some(finished(vec![(0, Ok(part("Incomplete.", true)))])),
+                    &vec![0.0; PCM_RATE as usize * 8],
+                    |_| {
+                        retries += 1;
+                        recovery
+                    },
+                );
+                assert_eq!(retries, 1);
+                assert!(result.is_err());
+            }
+        }
+
+        #[test]
+        fn background_error_still_allows_complete_recovery() {
+            let result = finish_or_transcribe(
+                Some(finished(vec![(0, Err("decoder failed".into()))])),
+                &vec![0.0; PCM_RATE as usize * 8],
+                |_| Ok(part("Recovered.", false)),
+            )
+            .unwrap();
+            assert_eq!(result.segments[0].text, "Recovered.");
+        }
+
+        #[test]
+        fn without_background_work_the_whole_result_must_also_be_complete() {
+            for failed in [false, true] {
+                let mut calls = 0;
+                let result = finish_or_transcribe(None, &[0.0], |pcm| {
+                    calls += 1;
+                    assert_eq!(pcm, &[0.0]);
+                    Ok(part("Words.", failed))
+                });
+                assert_eq!(calls, 1);
+                assert_eq!(result.is_err(), failed);
+            }
+        }
+
+        #[test]
+        fn abandoning_background_dictation_still_signals_cancellation() {
+            let ahead = finished(vec![]);
+            let cancel = ahead.cancel.clone();
+            assert!(!cancel.load(Ordering::SeqCst));
+            drop(ahead);
+            assert!(cancel.load(Ordering::SeqCst));
         }
 
         #[test]
@@ -659,14 +845,16 @@ mod mac {
     use tokio::sync::mpsc::error::TryRecvError;
 
     /// Audio kept for a downloaded model: `talk::MAX_TAKE` plus a margin.
-    const MAX_PCM_SECONDS: u64 = 310;
+    const MAX_PCM_SECONDS: u64 = crate::talk::MAX_TAKE.as_secs() + 10;
 
     /// A running dictation capture. Dropping it without `stop` or `abort`
     /// leaves the thread to stop the microphone and exit on its own; always
     /// end it.
     pub(crate) struct Capture {
         flags: Arc<Flags>,
-        join: Option<JoinHandle<Vec<f32>>>,
+        join: Option<JoinHandle<(Vec<f32>, Option<super::ahead::Ahead>)>>,
+        /// The Clipy cloud stream this capture feeds, when one was opened.
+        stream: Option<crate::cloud_stream::Stream>,
     }
 
     /// What `talk.rs` has decided, read by the capture thread.
@@ -681,6 +869,9 @@ mod mac {
         discard: AtomicBool,
         /// Finish and return the 16 kHz copy.
         done: AtomicBool,
+        /// The microphone is closed: nothing played from now on (the Stop
+        /// cue) can reach the 16 kHz copy or the live session.
+        mic_stopped: AtomicBool,
     }
 
     /// Opens the microphone (blocking, up to the supervisor's 5 s) and starts
@@ -688,9 +879,24 @@ mod mac {
     /// dictation Speech Recognition may not be authorized, and both engines
     /// refuse to open until it is. The thread holds the batches back
     /// (`Backlog`) until `recognize`, then starts the session and feeds them
-    /// in order. The 16 kHz copy for a downloaded model is kept either way.
-    pub(crate) fn start(app: &AppHandle, device_id: Option<String>) -> anyhow::Result<Capture> {
-        let (mic, rx) = MicSupervisor::start(device_id, Box::new(|_| {})).map_err(|error| {
+    /// in order. The 16 kHz copy for a downloaded model is kept either way,
+    /// and `ahead`, when given, transcribes it with that model at each pause
+    /// while the key is held, as on Windows.
+    pub(crate) fn start(
+        app: &AppHandle,
+        device_id: Option<String>,
+        ahead: Option<super::ahead::Ahead>,
+        stream: Option<(crate::cloud_stream::Feed, crate::cloud_stream::Stream)>,
+    ) -> anyhow::Result<Capture> {
+        let mut stream = stream;
+        let opened = MicSupervisor::start(device_id, Box::new(|_| {}));
+        if opened.is_err() {
+            // No audio will come: stop the stream before it asks for a token.
+            if let Some((_, stream)) = stream.take() {
+                stream.abort();
+            }
+        }
+        let (mic, rx) = opened.map_err(|error| {
             // Not interpolated: the cpal error names the device, and this
             // message reaches the notification and the warning log, as
             // recording.rs does for the same failure.
@@ -700,12 +906,17 @@ mod mac {
         let flags = Arc::new(Flags::default());
         let thread_flags = flags.clone();
         let thread_app = app.clone();
+        let (feed, stream) = match stream {
+            Some((feed, stream)) => (Some(feed), Some(stream)),
+            None => (None, None),
+        };
         let join = std::thread::Builder::new()
             .name("clipy-dictation".into())
-            .spawn(move || pump(thread_app, mic, rx, thread_flags))?;
+            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed))?;
         Ok(Capture {
             flags,
             join: Some(join),
+            stream,
         })
     }
 
@@ -717,15 +928,34 @@ mod mac {
             self.flags.released.store(true, Ordering::SeqCst);
         }
 
+        /// True once the capture thread has closed the microphone (after
+        /// `release`). Never blocks.
+        pub(crate) fn mic_stopped(&self) -> bool {
+            self.flags.mic_stopped.load(Ordering::SeqCst)
+        }
+
         /// The checks passed: start live recognition and feed it what was
         /// held back. Never blocks.
         pub(crate) fn recognize(&self) {
             self.flags.recognize.store(true, Ordering::SeqCst);
         }
 
+        /// The account check passed: the Clipy cloud stream may send audio.
+        pub(crate) fn allow_stream(&self) {
+            if let Some(stream) = &self.stream {
+                stream.allow();
+            }
+        }
+
+        /// The Clipy cloud stream, to read after `stop`, which finalizes it.
+        pub(crate) fn take_stream(&mut self) -> Option<crate::cloud_stream::Stream> {
+            self.stream.take()
+        }
+
         /// Stops the microphone, hands the last audio to the live session and
-        /// returns the 16 kHz copy. Blocking.
-        pub(crate) fn stop(mut self) -> Vec<f32> {
+        /// returns the 16 kHz copy, with the transcriber that worked through
+        /// it during the hold. Blocking.
+        pub(crate) fn stop(mut self) -> (Vec<f32>, Option<super::ahead::Ahead>) {
             self.flags.released.store(true, Ordering::SeqCst);
             self.flags.done.store(true, Ordering::SeqCst);
             self.join
@@ -736,8 +966,11 @@ mod mac {
 
         /// Stops everything and keeps nothing (Esc, an accidental tap, a
         /// failed check, a recording that started). Blocking.
-        pub(crate) fn abort(self) {
+        pub(crate) fn abort(mut self) {
             self.flags.discard.store(true, Ordering::SeqCst);
+            if let Some(stream) = self.stream.take() {
+                stream.abort();
+            }
             drop(self.stop());
             crate::local::live_stt::abort_dictation();
         }
@@ -768,6 +1001,12 @@ mod mac {
         live: bool,
         last_try: Option<Instant>,
         chunks: u64,
+        /// The Clipy cloud stream's end, and how much of `pcm` it has been
+        /// sent. Dropped with the pump, which finalizes the stream.
+        feed: Option<crate::cloud_stream::Feed>,
+        fed: usize,
+        /// The downloaded model working through `pcm` at each pause.
+        ahead: Option<super::ahead::Ahead>,
     }
 
     impl Pump {
@@ -775,6 +1014,14 @@ mod mac {
             self.chunks += 1;
             let mono = downmix(samples, channels);
             self.pcm.push(&mono, rate);
+            if let Some(ahead) = self.ahead.as_mut() {
+                ahead.offer(self.pcm.samples());
+            }
+            if let Some(feed) = &self.feed {
+                let heard = self.pcm.samples();
+                feed.send(&heard[self.fed.min(heard.len())..]);
+                self.fed = heard.len();
+            }
             if levels {
                 let now_ms = self.started.elapsed().as_millis() as u64;
                 let level = crate::capture::level::samples_level(samples);
@@ -837,7 +1084,9 @@ mod mac {
         mic: MicSupervisor,
         mut rx: tokio::sync::mpsc::Receiver<crate::capture::audio::AudioPcmF32>,
         flags: Arc<Flags>,
-    ) -> Vec<f32> {
+        ahead: Option<super::ahead::Ahead>,
+        feed: Option<crate::cloud_stream::Feed>,
+    ) -> (Vec<f32>, Option<super::ahead::Ahead>) {
         let mut pump = Pump {
             app,
             flags: flags.clone(),
@@ -849,6 +1098,9 @@ mod mac {
             live: false,
             last_try: None,
             chunks: 0,
+            feed,
+            fed: 0,
+            ahead,
         };
         let mut mic = Some(mic);
         let mut mic_gone = false;
@@ -862,6 +1114,8 @@ mod mac {
                         tracing::warn!("dictation microphone stop failed: {error:#}");
                     }
                 }
+                // What is drained below was captured before the stop.
+                flags.mic_stopped.store(true, Ordering::SeqCst);
                 while let Ok(chunk) = rx.try_recv() {
                     pump.chunk(&chunk.samples, chunk.sample_rate, chunk.channels, false);
                 }
@@ -898,12 +1152,12 @@ mod mac {
             truncated,
             "dictation capture stopped"
         );
-        pcm
+        (pcm, pump.ahead.take())
     }
 
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) use win::{start, Capture, Heard};
 
 /// Windows: the same microphone-only capture, with no live recognizer
@@ -913,10 +1167,16 @@ pub(crate) use win::{start, Capture, Heard};
 /// recording settings, opened with the recorder's WASAPI capturer
 /// (`capture::windows::MicCapturer`); when that device is gone, the default
 /// microphone is used rather than refusing to dictate.
-#[cfg(target_os = "windows")]
+///
+/// Linux runs this same module with `linux_mic::MicCapturer` in place of
+/// the WASAPI one.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod win {
+    #[cfg(target_os = "linux")]
+    use super::linux_mic::{AudioChunk, MicCapturer};
     use super::*;
-    use crate::capture::windows::MicCapturer;
+    #[cfg(target_os = "windows")]
+    use crate::capture::windows::{AudioChunk, MicCapturer};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::thread::JoinHandle;
@@ -925,13 +1185,15 @@ mod win {
     use tokio::sync::mpsc::error::TryRecvError;
 
     /// Audio kept for the model: `talk::MAX_TAKE` plus a margin.
-    const MAX_PCM_SECONDS: u64 = 310;
+    const MAX_PCM_SECONDS: u64 = crate::talk::MAX_TAKE.as_secs() + 10;
 
     /// A running dictation capture. Always end it with `stop` or `abort`;
     /// dropping it tells the thread to stop the microphone and exit.
     pub(crate) struct Capture {
         flags: Arc<Flags>,
         join: Option<JoinHandle<Heard>>,
+        /// The Clipy cloud stream this capture feeds, when one was opened.
+        stream: Option<crate::cloud_stream::Stream>,
     }
 
     /// What a stopped capture hands back: the 16 kHz copy, and the
@@ -950,6 +1212,9 @@ mod win {
         discard: AtomicBool,
         /// Finish and return the 16 kHz copy.
         done: AtomicBool,
+        /// The microphone is closed: nothing played from now on (the Stop
+        /// cue) can reach the 16 kHz copy.
+        mic_stopped: AtomicBool,
     }
 
     /// Opens the microphone and starts the capture thread. Call it off the
@@ -960,7 +1225,9 @@ mod win {
         app: &AppHandle,
         device_id: Option<String>,
         ahead: Option<super::ahead::Ahead>,
+        stream: Option<(crate::cloud_stream::Feed, crate::cloud_stream::Stream)>,
     ) -> anyhow::Result<Capture> {
+        let mut stream = stream;
         let opened = MicCapturer::start_with_device(device_id.as_deref()).or_else(|error| {
             if device_id.is_none() {
                 return Err(error);
@@ -969,20 +1236,31 @@ mod win {
             tracing::debug!(?error, "saved dictation microphone failure details");
             MicCapturer::start_with_device(None)
         });
+        if opened.is_err() {
+            // No audio will come: stop the stream before it asks for a token.
+            if let Some((_, stream)) = stream.take() {
+                stream.abort();
+            }
+        }
         let (mic, rx) = opened.map_err(|error| {
             // Not interpolated: the cpal error names the device.
             tracing::debug!(?error, "dictation microphone failure details");
-            anyhow::anyhow!(crate::i18n::t("errors.dictationMicUnavailableWindows"))
+            anyhow::anyhow!(mic_unavailable_message())
         })?;
         let flags = Arc::new(Flags::default());
         let thread_flags = flags.clone();
         let thread_app = app.clone();
+        let (feed, stream) = match stream {
+            Some((feed, stream)) => (Some(feed), Some(stream)),
+            None => (None, None),
+        };
         let join = std::thread::Builder::new()
             .name("clipy-dictation".into())
-            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead))?;
+            .spawn(move || pump(thread_app, mic, rx, thread_flags, ahead, feed))?;
         Ok(Capture {
             flags,
             join: Some(join),
+            stream,
         })
     }
 
@@ -993,9 +1271,27 @@ mod win {
             self.flags.released.store(true, Ordering::SeqCst);
         }
 
+        /// True once the capture thread has closed the microphone (after
+        /// `release`). Never blocks.
+        pub(crate) fn mic_stopped(&self) -> bool {
+            self.flags.mic_stopped.load(Ordering::SeqCst)
+        }
+
         /// Nothing to start on Windows: there is no live recognizer. Kept so
         /// `talk.rs` treats both platforms alike.
         pub(crate) fn recognize(&self) {}
+
+        /// The account check passed: the Clipy cloud stream may send audio.
+        pub(crate) fn allow_stream(&self) {
+            if let Some(stream) = &self.stream {
+                stream.allow();
+            }
+        }
+
+        /// The Clipy cloud stream, to read after `stop`, which finalizes it.
+        pub(crate) fn take_stream(&mut self) -> Option<crate::cloud_stream::Stream> {
+            self.stream.take()
+        }
 
         /// Stops the microphone and returns what was heard. Blocking.
         pub(crate) fn stop(mut self) -> Heard {
@@ -1008,8 +1304,11 @@ mod win {
         }
 
         /// Stops everything and keeps nothing. Blocking.
-        pub(crate) fn abort(self) {
+        pub(crate) fn abort(mut self) {
             self.flags.discard.store(true, Ordering::SeqCst);
+            if let Some(stream) = self.stream.take() {
+                stream.abort();
+            }
             drop(self.stop());
         }
     }
@@ -1024,20 +1323,42 @@ mod win {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn mic_unavailable_message() -> String {
+        crate::i18n::t("errors.dictationMicUnavailableWindows")
+    }
+
+    /// The Windows one points at Windows Settings.
+    #[cfg(target_os = "linux")]
+    fn mic_unavailable_message() -> String {
+        crate::i18n::t("errors.dictationMicUnavailableLinux")
+    }
+
     fn pump(
         app: AppHandle,
         mic: MicCapturer,
-        mut rx: tokio::sync::mpsc::Receiver<crate::capture::windows::AudioChunk>,
+        mut rx: tokio::sync::mpsc::Receiver<AudioChunk>,
         flags: Arc<Flags>,
         mut ahead: Option<super::ahead::Ahead>,
+        feed: Option<crate::cloud_stream::Feed>,
     ) -> Heard {
         let started = Instant::now();
         let mut pcm = Pcm16k::new(MAX_PCM_SECONDS);
         let mut meter = LevelMeter::default();
         let mut chunks = 0u64;
-        let mut take = |samples: &[f32], rate: u32, channels: u16, levels: bool| {
+        // The Clipy cloud stream's end, and how much of `pcm` it has been
+        // sent. Dropped as soon as the microphone stops, which finalizes the
+        // stream while the copy is handed back.
+        let mut feed = feed;
+        let mut fed = 0usize;
+        let mut take = |samples: &[f32], rate: u32, channels: u16, levels: bool, feed: Option<&crate::cloud_stream::Feed>| {
             chunks += 1;
             pcm.push(&downmix(samples, channels), rate);
+            if let Some(feed) = feed {
+                let heard = pcm.samples();
+                feed.send(&heard[fed.min(heard.len())..]);
+                fed = heard.len();
+            }
             if let Some(ahead) = ahead.as_mut() {
                 ahead.offer(pcm.samples());
             }
@@ -1059,9 +1380,13 @@ mod win {
                         tracing::warn!("dictation microphone stop failed: {error:#}");
                     }
                 }
+                // What is drained below was captured before the stop.
+                flags.mic_stopped.store(true, Ordering::SeqCst);
                 while let Ok(chunk) = rx.try_recv() {
-                    take(&chunk.samples, chunk.sample_rate, chunk.channels, false);
+                    take(&chunk.samples, chunk.sample_rate, chunk.channels, false, feed.as_ref());
                 }
+                // Everything before the release is sent: Finalize now.
+                drop(feed.take());
             }
             if flags.done.load(Ordering::SeqCst) {
                 break;
@@ -1071,13 +1396,14 @@ mod win {
                 continue;
             }
             match rx.try_recv() {
-                Ok(chunk) => take(&chunk.samples, chunk.sample_rate, chunk.channels, true),
+                Ok(chunk) => take(&chunk.samples, chunk.sample_rate, chunk.channels, true, feed.as_ref()),
                 Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
                 // The stream died (device unplugged): keep what was heard.
                 Err(TryRecvError::Disconnected) => flags.released.store(true, Ordering::SeqCst),
             }
         }
         drop(take);
+        drop(feed);
         if flags.discard.load(Ordering::SeqCst) {
             return Heard::default();
         }
@@ -1092,6 +1418,192 @@ mod win {
     }
 }
 
+/// Linux: the dictation microphone, opened through cpal's ALSA host. The
+/// same shape as `capture::windows::MicCapturer` (chunks of interleaved f32
+/// on a channel, `stop` to close it), so `win` runs unchanged. A saved
+/// microphone is matched by its cpal name, the id the recorder saves.
+#[cfg(target_os = "linux")]
+mod linux_mic {
+    use anyhow::{anyhow, bail, Context, Result};
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::sync::mpsc as std_mpsc;
+    use std::thread::JoinHandle;
+    use tokio::sync::mpsc;
+
+    /// Chunks waiting for the dictation thread: several seconds at ALSA's
+    /// usual period sizes. A full queue drops the newest chunk rather than
+    /// blocking the audio callback.
+    const QUEUE: usize = 512;
+
+    /// Interleaved f32 samples as the microphone delivered them.
+    pub(super) struct AudioChunk {
+        pub(super) samples: Vec<f32>,
+        pub(super) sample_rate: u32,
+        pub(super) channels: u16,
+    }
+
+    /// An open microphone. cpal streams are not `Send`, so one thread builds
+    /// the stream, keeps it and drops it when told to stop; this handle only
+    /// holds that thread.
+    pub(super) struct MicCapturer {
+        stop: Option<std_mpsc::Sender<()>>,
+        join: Option<JoinHandle<()>>,
+    }
+
+    impl MicCapturer {
+        /// Opens `device_id` (a cpal device name), or the default microphone
+        /// when `None`. Returns once the stream is playing, or with the
+        /// reason it could not open.
+        pub(super) fn start_with_device(
+            device_id: Option<&str>,
+        ) -> Result<(Self, mpsc::Receiver<AudioChunk>)> {
+            let device_id = device_id.map(str::to_owned);
+            let (tx, rx) = mpsc::channel(QUEUE);
+            let (opened_tx, opened_rx) = std_mpsc::channel::<Result<()>>();
+            let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
+            let join = std::thread::Builder::new()
+                .name("clipy-dictation-mic".into())
+                .spawn(move || {
+                    let stream = match open(device_id.as_deref(), tx) {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            let _ = opened_tx.send(Err(error));
+                            return;
+                        }
+                    };
+                    let _ = opened_tx.send(Ok(()));
+                    // A stop, or the handle dropped.
+                    let _ = stop_rx.recv();
+                    drop(stream);
+                })?;
+            let opened = opened_rx
+                .recv()
+                .unwrap_or_else(|_| Err(anyhow!("the microphone thread ended")));
+            let mut capturer = Self {
+                stop: Some(stop_tx),
+                join: Some(join),
+            };
+            match opened {
+                Ok(()) => Ok((capturer, rx)),
+                Err(error) => {
+                    capturer.shutdown();
+                    Err(error)
+                }
+            }
+        }
+
+        /// Closes the microphone. Chunks it already delivered stay on the
+        /// channel. Blocking, briefly.
+        pub(super) fn stop(mut self) -> Result<()> {
+            self.shutdown();
+            Ok(())
+        }
+
+        fn shutdown(&mut self) {
+            if let Some(stop) = self.stop.take() {
+                let _ = stop.send(());
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    impl Drop for MicCapturer {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+
+    fn open(device_id: Option<&str>, tx: mpsc::Sender<AudioChunk>) -> Result<cpal::Stream> {
+        let host = cpal::default_host();
+        let device = match device_id {
+            Some(name) => host
+                .input_devices()
+                .context("list microphones")?
+                .find(|device| device.name().is_ok_and(|n| n == name))
+                .ok_or_else(|| anyhow!("the saved microphone is not connected"))?,
+            None => host
+                .default_input_device()
+                .ok_or_else(|| anyhow!("no default microphone"))?,
+        };
+        let supported = device
+            .default_input_config()
+            .context("read the microphone's format")?;
+        let format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+        let (rate, channels) = (config.sample_rate.0, config.channels);
+        let send = move |samples: Vec<f32>| {
+            let _ = tx.try_send(AudioChunk {
+                samples,
+                sample_rate: rate,
+                channels,
+            });
+        };
+        let error = |error: cpal::StreamError| {
+            tracing::warn!("dictation microphone stream error: {error}");
+        };
+        let stream = match format {
+            cpal::SampleFormat::F32 => device.build_input_stream(
+                &config,
+                move |data: &[f32], _: &_| send(data.to_vec()),
+                error,
+                None,
+            ),
+            cpal::SampleFormat::I16 => device.build_input_stream(
+                &config,
+                move |data: &[i16], _: &_| send(data.iter().map(|s| i16_to_f32(*s)).collect()),
+                error,
+                None,
+            ),
+            cpal::SampleFormat::I32 => device.build_input_stream(
+                &config,
+                move |data: &[i32], _: &_| send(data.iter().map(|s| i32_to_f32(*s)).collect()),
+                error,
+                None,
+            ),
+            cpal::SampleFormat::U16 => device.build_input_stream(
+                &config,
+                move |data: &[u16], _: &_| send(data.iter().map(|s| u16_to_f32(*s)).collect()),
+                error,
+                None,
+            ),
+            other => bail!("unsupported microphone sample format {other:?}"),
+        }
+        .context("open the microphone")?;
+        stream.play().context("start the microphone")?;
+        Ok(stream)
+    }
+
+    pub(super) fn i16_to_f32(sample: i16) -> f32 {
+        f32::from(sample) / 32_768.0
+    }
+
+    pub(super) fn i32_to_f32(sample: i32) -> f32 {
+        (f64::from(sample) / 2_147_483_648.0) as f32
+    }
+
+    pub(super) fn u16_to_f32(sample: u16) -> f32 {
+        (f32::from(sample) - 32_768.0) / 32_768.0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn integer_samples_scale_to_minus_one_to_one() {
+            assert_eq!(i16_to_f32(0), 0.0);
+            assert_eq!(i16_to_f32(i16::MIN), -1.0);
+            assert!((i16_to_f32(i16::MAX) - 1.0).abs() < 1e-4);
+            assert_eq!(i32_to_f32(i32::MIN), -1.0);
+            assert!((i32_to_f32(i32::MAX) - 1.0).abs() < 1e-6);
+            assert_eq!(u16_to_f32(32_768), 0.0);
+            assert_eq!(u16_to_f32(0), -1.0);
+        }
+    }
+}
+
 /// The listening pill: a small capsule near the bottom of the display
 /// under the pointer, made when first needed and kept hidden between
 /// dictations. Not focusable and click-through, so the app being
@@ -1099,7 +1611,7 @@ mod win {
 /// capture (NSWindowSharingNone on macOS, WDA_EXCLUDEFROMCAPTURE on
 /// Windows), so a shared screen does not show it. Every window call runs
 /// on the main thread.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) mod pill {
     use parking_lot::Mutex;
     #[cfg(target_os = "macos")]
@@ -1213,11 +1725,19 @@ pub(crate) mod pill {
                     .set_size(LogicalSize::new(WIDTH, HEIGHT))
                     .map_err(|e| format!("dictation pill size: {e}"))?;
             }
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             place_windows(&app, &window);
             window.set_focusable(false).map_err(|e| e.to_string())?;
+            #[cfg(not(target_os = "linux"))]
             crate::cursor_track::set_ignore_cursor_events(&window, true)
                 .map_err(|e| format!("dictation pill cursor events: {e}"))?;
+            // X11 click-through is not built (`set_ignore_cursor_events`
+            // refuses it); the pill is small, unfocusable and gone at the
+            // release, so it shows without it.
+            #[cfg(target_os = "linux")]
+            if let Err(error) = crate::cursor_track::set_ignore_cursor_events(&window, true) {
+                tracing::debug!("dictation pill stays clickable: {error}");
+            }
             window
                 .set_always_on_top(true)
                 .map_err(|e| format!("dictation pill always-on-top: {e}"))?;
@@ -1247,7 +1767,9 @@ pub(crate) mod pill {
     /// display's scale; the primary display when the pointer is unknown.
     /// Move, size, move, as `clipboard_history::place` does, so a window
     /// crossing to a display of another scale lands where it was put.
-    #[cfg(target_os = "windows")]
+    /// Linux places it the same way (the work area is the display less the
+    /// panels the window manager reports).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn place_windows(app: &AppHandle, window: &tauri::WebviewWindow) {
         const WORK_AREA_MARGIN: f64 = 24.0;
         let monitor = app
@@ -1309,11 +1831,11 @@ pub(crate) mod pill {
 /// when hidden), since the first event can arrive before it listens.
 #[tauri::command]
 pub fn dictation_pill_state() -> Option<&'static str> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         pill::wanted_state()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }

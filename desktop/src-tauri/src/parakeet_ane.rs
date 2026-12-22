@@ -58,17 +58,27 @@ pub(crate) enum AneModel {
     /// WER against v3's 6.26%). Core ML build by FluidInference, loaded as
     /// FluidAudio's `.ultra`, download pinned to one commit (Swift side).
     Ultra,
+    /// NVIDIA Nemotron 3.5 ASR Streaming Multilingual 0.6B: about 40
+    /// languages, Hindi and the other Indian languages included, detected
+    /// per pause (Swift side). Core ML build by FluidInference, loaded as
+    /// FluidAudio's streaming Nemotron, download pinned to one commit.
+    Nemotron,
 }
 
 impl AneModel {
-    pub(crate) const ALL: [AneModel; 3] =
-        [AneModel::English, AneModel::Multilingual, AneModel::Ultra];
+    pub(crate) const ALL: [AneModel; 4] = [
+        AneModel::English,
+        AneModel::Multilingual,
+        AneModel::Ultra,
+        AneModel::Nemotron,
+    ];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             AneModel::English => "parakeet-ane-en",
             AneModel::Multilingual => "parakeet-ane-multilingual",
             AneModel::Ultra => "parakeet-ane-ultra",
+            AneModel::Nemotron => "nemotron-ane-multilingual",
         }
     }
 
@@ -81,6 +91,7 @@ impl AneModel {
             AneModel::English => "Parakeet English (Neural Engine)",
             AneModel::Multilingual => "Parakeet, 25 languages (Neural Engine)",
             AneModel::Ultra => "Parakeet Ultra, 25 languages (Neural Engine)",
+            AneModel::Nemotron => "Nemotron, about 40 languages (Neural Engine)",
         }
     }
 
@@ -99,7 +110,7 @@ impl AneModel {
     pub(crate) fn language(self) -> Option<&'static str> {
         match self {
             AneModel::English => Some("en"),
-            AneModel::Multilingual | AneModel::Ultra => None,
+            AneModel::Multilingual | AneModel::Ultra | AneModel::Nemotron => None,
         }
     }
 
@@ -111,6 +122,9 @@ impl AneModel {
             AneModel::English => 465_000_000,
             AneModel::Multilingual => 483_000_000,
             AneModel::Ultra => 632_000_000,
+            // The 2240 ms variant (about 99 MB) plus `encoder_v2` (565 MB),
+            // at the pinned commit, 2026-12-10.
+            AneModel::Nemotron => 664_000_000,
         }
     }
 
@@ -119,6 +133,7 @@ impl AneModel {
             AneModel::English => 2,
             AneModel::Multilingual => 3,
             AneModel::Ultra => 4,
+            AneModel::Nemotron => 5,
         }
     }
 
@@ -130,6 +145,7 @@ impl AneModel {
             AneModel::English => paths::ENGLISH,
             AneModel::Multilingual => paths::MULTILINGUAL,
             AneModel::Ultra => paths::ULTRA,
+            AneModel::Nemotron => paths::NEMOTRON,
         }
     }
 }
@@ -152,6 +168,9 @@ type TranscribeFn = unsafe extern "C" fn(
 type FreeFn = unsafe extern "C" fn(*mut c_char);
 type UnloadFn = unsafe extern "C" fn();
 type SupportsFn = unsafe extern "C" fn(i32) -> i32;
+type PrewarmFn = unsafe extern "C" fn(i32, *const c_char);
+type SetIdleUnloadFn = unsafe extern "C" fn(i64);
+type SetRegistryFn = unsafe extern "C" fn(*const c_char);
 
 struct Library {
     installed: InstalledFn,
@@ -166,6 +185,18 @@ struct Library {
     /// Optional (added with Parakeet Ultra): whether the library knows a
     /// model code. Without it only v2 and v3 are offered.
     supports: Option<SupportsFn>,
+    /// Optional (added for instant Show pastes): starts loading a model, its
+    /// spotter and the boosting session without waiting. Without it the
+    /// first transcription after an idle unload loads them itself.
+    prewarm: Option<PrewarmFn>,
+    /// Optional (added to keep the model loaded for people who dictate):
+    /// how long the loaded models stay after their last use. Without it
+    /// they go after the library's own five minutes.
+    set_idle_unload: Option<SetIdleUnloadFn>,
+    /// Optional (added with Clipy's model CDN): the host FluidAudio
+    /// downloads from first, with Hugging Face as the fallback. Without it
+    /// downloads go to Hugging Face.
+    set_registry: Option<SetRegistryFn>,
 }
 
 // SAFETY: Category 8 — FFI contract. The fields are plain function pointers
@@ -269,6 +300,12 @@ fn load() -> Option<Library> {
                 .map(|pointer| std::mem::transmute::<*mut c_void, UnloadFn>(pointer)),
             supports: symbol(c"clipy_pk_supports")
                 .map(|pointer| std::mem::transmute::<*mut c_void, SupportsFn>(pointer)),
+            prewarm: symbol(c"clipy_pk_prewarm")
+                .map(|pointer| std::mem::transmute::<*mut c_void, PrewarmFn>(pointer)),
+            set_idle_unload: symbol(c"clipy_pk_set_idle_unload")
+                .map(|pointer| std::mem::transmute::<*mut c_void, SetIdleUnloadFn>(pointer)),
+            set_registry: symbol(c"clipy_pk_set_registry")
+                .map(|pointer| std::mem::transmute::<*mut c_void, SetRegistryFn>(pointer)),
         })
     }
 }
@@ -287,7 +324,7 @@ fn take_string(library: &Library, raw: *mut c_char) -> Option<String> {
 }
 
 /// Whether this Mac can run `model`: the engine is available, and for a
-/// model added after v2 and v3 (Ultra) the library says it knows it.
+/// model added after v2 and v3 (Ultra, Nemotron) the library says it knows it.
 pub(crate) fn supports(model: AneModel) -> bool {
     library().is_some_and(|library| match model {
         AneModel::English | AneModel::Multilingual => true,
@@ -432,9 +469,15 @@ struct Reply {
     text: String,
     #[serde(default)]
     duration_ms: u64,
+    /// FluidAudio's own decode time, without loading the model.
+    #[serde(default)]
+    processing_ms: u64,
     /// How many spans vocabulary boosting replaced.
     #[serde(default)]
     boosted: usize,
+    /// The language the model detected (Nemotron: a tag such as `hi-IN`).
+    #[serde(default)]
+    language: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -452,6 +495,56 @@ pub(crate) fn terms_json(terms: &[BoostTerm]) -> String {
         .map(|term| serde_json::json!({ "text": term.text, "aliases": term.aliases }))
         .collect();
     serde_json::Value::Array(terms).to_string()
+}
+
+/// Starts loading `model` (and, for a model that boosts, the spotter and the
+/// boosting session for `terms`) so the transcription after a take skips the
+/// load. Returns at once; does nothing when the model is not installed or
+/// the library predates prewarming.
+pub(crate) fn prewarm(model: AneModel, terms: &[BoostTerm]) {
+    let Some(library) = library() else { return };
+    let Some(prewarm) = library.prewarm else { return };
+    if !installed(model) {
+        return;
+    }
+    let terms = if model.boosts_dictionary() {
+        terms_json(terms)
+    } else {
+        "[]".to_string()
+    };
+    let Ok(terms) = CString::new(terms) else { return };
+    // SAFETY: Category 8 — FFI contract. `terms` outlives the call and the
+    // Swift side copies it before returning.
+    unsafe { prewarm(model.code(), terms.as_ptr()) };
+}
+
+/// How long the loaded models stay after their last use; `None` keeps them
+/// until the app quits (critical memory pressure still drops them while
+/// nothing is transcribing). Does nothing when the library predates it.
+pub(crate) fn set_idle_unload(after: Option<std::time::Duration>) {
+    let Some(library) = library() else { return };
+    let Some(set_idle_unload) = library.set_idle_unload else { return };
+    let seconds = after.map_or(0, |after| {
+        i64::try_from(after.as_secs().max(1)).unwrap_or(i64::MAX)
+    });
+    // SAFETY: Category 8 — FFI contract. Takes a plain integer and returns
+    // at once.
+    unsafe { set_idle_unload(seconds) };
+}
+
+/// Where FluidAudio downloads models from first (Clipy's CDN copy, laid out
+/// like Hugging Face); a download that fails there is retried on Hugging
+/// Face. `None` downloads from Hugging Face only. Does nothing when the
+/// library predates it.
+pub(crate) fn set_registry(url: Option<&str>) {
+    let Some(library) = library() else { return };
+    let Some(set_registry) = library.set_registry else { return };
+    let url = url
+        .filter(|url| url.starts_with("https://"))
+        .and_then(|url| CString::new(url).ok());
+    // SAFETY: Category 8 — FFI contract. Reads the NUL-terminated string
+    // (or NULL) before returning; the Swift side copies it.
+    unsafe { set_registry(url.as_ref().map_or(std::ptr::null(), |url| url.as_ptr())) };
 }
 
 /// Transcribes 16 kHz mono samples. Blocking; `cancel` is polled about every
@@ -472,6 +565,7 @@ pub(crate) fn transcribe(
         "[]".to_string()
     };
     let terms = CString::new(terms).map_err(|_| "Dictionary words contain a NUL character")?;
+    let started = std::time::Instant::now();
     // SAFETY: Category 8 — FFI contract. `pcm`, `terms` and `cancel` outlive
     // the call; the Swift side copies the samples and the terms before doing
     // any work.
@@ -491,6 +585,16 @@ pub(crate) fn transcribe(
     if let Some(error) = reply.error {
         return Err(error);
     }
+    // The wait minus the model's own decode is mostly the load: a few
+    // hundred ms when the model was loaded, seconds when it was not, and
+    // more when Core ML had to compile it again.
+    tracing::info!(
+        model = model.as_str(),
+        audio_ms = reply.duration_ms,
+        decode_ms = reply.processing_ms,
+        total_ms = started.elapsed().as_millis() as u64,
+        "Parakeet transcribed a take"
+    );
     if reply.boosted > 0 {
         // A count only, never the words.
         tracing::info!(
@@ -521,9 +625,23 @@ pub(crate) fn transcribe(
     Ok(Transcript {
         segments,
         engine: format!("local:{}", model.as_str()),
-        language: model.language().map(str::to_string),
+        language: model
+            .language()
+            .map(str::to_string)
+            .or_else(|| reply.language.as_deref().and_then(primary_language)),
         gaps: Vec::new(),
     })
+}
+
+/// The primary language subtag of a tag the model reports ("hi-IN" is
+/// "hi", "en_US" is "en"), lowercase; `None` for anything else.
+fn primary_language(tag: &str) -> Option<String> {
+    let primary = tag.split(['-', '_']).next()?.trim().to_ascii_lowercase();
+    (2..=3)
+        .contains(&primary.len())
+        .then_some(())
+        .filter(|_| primary.bytes().all(|b| b.is_ascii_lowercase()))
+        .map(|_| primary)
 }
 
 /// A silence this long between words starts a new segment.
@@ -601,6 +719,7 @@ mod tests {
         assert!(AneModel::English.boosts_dictionary());
         assert!(!AneModel::Multilingual.boosts_dictionary());
         assert!(!AneModel::Ultra.boosts_dictionary());
+        assert!(!AneModel::Nemotron.boosts_dictionary());
     }
 
     #[test]
@@ -612,6 +731,7 @@ mod tests {
         );
         assert_eq!(AneModel::Multilingual.folders(), [paths::TDT_V3]);
         assert_eq!(AneModel::Ultra.folders(), [paths::TDT_ULTRA]);
+        assert_eq!(AneModel::Nemotron.folders(), [paths::NEMOTRON_MULTILINGUAL]);
     }
 
     #[test]
@@ -642,6 +762,17 @@ mod tests {
         assert_eq!(AneModel::English.language(), Some("en"));
         assert_eq!(AneModel::Multilingual.language(), None);
         assert_eq!(AneModel::Ultra.language(), None);
+        assert_eq!(AneModel::Nemotron.language(), None);
+    }
+
+    #[test]
+    fn detected_language_tags_become_their_primary_subtag() {
+        assert_eq!(primary_language("hi-IN").as_deref(), Some("hi"));
+        assert_eq!(primary_language("en_US").as_deref(), Some("en"));
+        assert_eq!(primary_language("EN").as_deref(), Some("en"));
+        assert_eq!(primary_language(""), None);
+        assert_eq!(primary_language("<unk>"), None);
+        assert_eq!(primary_language("multilingual"), None);
     }
 
     #[test]

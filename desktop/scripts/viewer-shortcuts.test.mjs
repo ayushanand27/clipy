@@ -121,3 +121,32 @@ test("findAdjacentMomentMs uses grace window when playing so pressing [ does not
   // Well past 8000 -> jump back to 8000.
   assert.equal(findAdjacentMomentMs(moments, 10_000, -1, MOMENT_BACK_GRACE_MS), 8_000);
 });
+
+test("resolveViewerShortcut ignores repeated toggle keys while keeping repeated seeking", () => {
+  assert.deepEqual(resolveViewerShortcut({ key: " ", code: "Space", repeat: false }, { helpOpen: false }), {
+    type: "togglePlay",
+  });
+  assert.deepEqual(resolveViewerShortcut({ key: " ", code: "Space", repeat: true }, { helpOpen: false }), {
+    type: "consume",
+  });
+  assert.equal(
+    resolveViewerShortcut({ key: " ", code: "Space", repeat: true, target: { tagName: "BUTTON", dataset: {} } }, { helpOpen: false }),
+    null,
+  );
+  assert.equal(
+    resolveViewerShortcut({ key: " ", code: "Space", repeat: true, target: { tagName: "INPUT" } }, { helpOpen: false }),
+    null,
+  );
+
+  assert.equal(resolveViewerShortcut({ key: "?", shiftKey: true, repeat: true }, { helpOpen: false }), null);
+  assert.equal(resolveViewerShortcut({ key: "Escape", repeat: true }, { helpOpen: true }), null);
+
+  assert.deepEqual(resolveViewerShortcut({ key: "ArrowLeft", repeat: true }, { helpOpen: false }), {
+    type: "seekRelative",
+    deltaMs: -SEEK_STEP_MS,
+  });
+  assert.deepEqual(resolveViewerShortcut({ key: "ArrowRight", repeat: true }, { helpOpen: false }), {
+    type: "seekRelative",
+    deltaMs: SEEK_STEP_MS,
+  });
+});

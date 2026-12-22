@@ -26,6 +26,24 @@
       "signedInAs": "{email} でサインイン中",
       "signOut": "サインアウト"
     },
+    "appMenu": {
+      "checkForUpdates": "アップデートを確認…",
+      "checking": "アップデートを確認中…",
+      "downloading": "アップデートをダウンロード中…",
+      "downloadingPercent": "アップデートをダウンロード中… {percent}%",
+      "restartToUpdate": "再起動して {version} にアップデート…",
+      "upToDateTitle": "最新の状態です",
+      "upToDateBody": "{app} {version} は最新バージョンです。",
+      "readyTitle": "{app} {version} をインストールできます",
+      "readyBody": "{app} を再起動するとアップデートが完了します。",
+      "restartNow": "今すぐ再起動",
+      "later": "あとで",
+      "availableTitle": "{app} {version} が利用可能です",
+      "availableDuringRecordingBody": "録画が終わるとダウンロードが始まります。",
+      "checkFailedTitle": "アップデートを確認できませんでした",
+      "checkFailedBody": "インターネット接続を確認して、もう一度お試しください。\n\n{error}",
+      "restartFailedTitle": "再起動してアップデートできませんでした"
+    },
     "tooltip": {
       "starting": "Clipy、開始中…",
       "recording": "Clipy、録画中 {elapsed}",
@@ -37,7 +55,9 @@
       "micSilent": "マイクの入力が検出されません。マイクを確認するか、別の入力を選んでください。",
       "micNotStartedMac": "マイクを開始できませんでした。macOS のマイクの許可を確認するか、別の入力を選んでください。",
       "micNotStartedWindows": "マイクを開始できませんでした。設定 > プライバシーとセキュリティ > マイク を確認するか、別の入力を選んでください。",
+      "micNotStartedLinux": "マイクを開始できませんでした。マイクが接続され、サウンド設定でミュートになっていないことを確認するか、別の入力を選んでください。",
       "windowsMicStartFailed": "Clipy がマイクを開始できなかったため、この録画にはマイクの音声が入っていません。設定 > プライバシーとセキュリティ > マイク を開いてデスクトップ アプリによる使用を許可するか、別のマイクを選んでください。",
+      "linuxMicStartFailed": "Clipy がマイクを開始できなかったため、この録画にはマイクの音声がありません。マイクが接続され、サウンド設定でミュートになっていないことを確認するか、別のマイクを選んでください。",
       "micPaused": "マイクを一時停止しました。{device} が切断されています。再接続を待っています。",
       "micSwitched": "マイクを {device} に切り替えました",
       "recoveryOne": "未完了の録画がこのコンピューターに保存されています。Clipy を開いてアップロードするか破棄してください。",
@@ -48,6 +68,8 @@
       "talkTitle": "エージェントに話しかける",
       "talkStartFailed": "Clipy は録画を開始できませんでした: {reason}",
       "talkStopFailed": "Clipy はこの録画を完了できませんでした。ローカル録画に保存されています。",
+      "talkEndingSoon": "録画を続けています。このテイクは 30 秒後に自動で停止します。今すぐ終えるにはトークキーをタップしてください。",
+      "dictateEndingSoon": "聞き取りを続けています。この音声入力は 30 秒後に自動で停止します。今すぐ終えるには音声入力キーをタップしてください。",
       "talkNoWords": "音声が聞き取れなかったため、何も貼り付けませんでした。録画はローカル録画に保存されています。",
       "talkCopiedOnly": "コピーしました。⌘V で貼り付けてください。システム設定のプライバシーとセキュリティ、アクセシビリティで Clipy をオンにすると自動で貼り付けます。",
       "dictateNoWords": "音声が聞き取れなかったため、何も貼り付けませんでした。",
@@ -55,7 +77,13 @@
       "dictateFailed": "Clipy はこの音声入力を文字にできなかったため、何も貼り付けませんでした。",
       "dictateInterrupted": "録画が始まったため音声入力を停止しました。何も貼り付けていません。",
       "dictateNeedsModelWindows": "音声入力はこの PC 上で話した言葉を文字にします。Clipy の設定の文字起こしで文字起こしモデルをダウンロードしてから、もう一度キーを押し続けてください。",
-      "talkCopiedOnlyWindows": "コピーしました。Ctrl+V で貼り付けてください。"
+      "talkCopiedOnlyWindows": "コピーしました。Ctrl+V で貼り付けてください。",
+      "talkCopiedWhileRecording": "コピーしました。Ctrl+V で貼り付けてください。録画中は話した言葉が画面に表示されず、Clipy の Transcribe に保存されます。",
+      "talkKeptWhileRecording": "録画中は話した言葉が画面に表示されません。Clipy の Transcribe に保存されます。",
+      "clipboardClosedWhileRecording": "録画中はクリップボード履歴を閉じたままにするため、コピーした内容は録画に映りません。",
+      "dictateNeedsModelLinux": "音声入力はこのコンピューター上で話した言葉を文字にします。Clipy の設定の文字起こしで文字起こしモデルをダウンロードしてから、もう一度キーを押し続けてください。",
+      "updateReady": "Clipy {version} をダウンロードしました。Clipy を終了するとインストールされます。Clipy のメニューで「再起動してアップデートを完了」を選ぶこともできます。",
+      "updateReadyRestart": "Clipy {version} をダウンロードしました。インストールするには、Clipy のメニューで「再起動してアップデートを完了」を選んでください。"
     },
     "windowTitles": {
       "whatsNew": "Clipy の新機能",
@@ -73,7 +101,9 @@
       "saveVideoTitle": "動画を保存",
       "exportZipTitle": "録画を ZIP で書き出す",
       "videoFilter": "MP4 動画",
-      "zipFilter": "ZIP アーカイブ"
+      "zipFilter": "ZIP アーカイブ",
+      "saveDocumentTitle": "Word として保存",
+      "wordFilter": "Word 文書"
     },
     "agentConsent": {
       "title": "Clipy：AI エージェントによる録画を許可しますか？",
@@ -89,6 +119,7 @@
       "offlineRecover": "オフラインです。インターネットに接続して、もう一度［復元］を押してください。",
       "micUnavailable": "マイクを使用できません。マイクをオフにすると、マイクなしで録画できます。",
       "noScreenFrames": "Clipy が画面をキャプチャできなかったため、録画を停止し、何もアップロードしませんでした。システム設定 > プライバシーとセキュリティ > 画面収録 を開いて Clipy がオンになっていることを確認し、Clipy を終了して開き直してから、もう一度お試しください。",
+      "noScreenFramesMacos12": "Clipy はこの録画を停止し、何もアップロードしませんでした。Clipy の Mac アプリは macOS 13 (Ventura) 以降で画面を録画します。この Mac の画面を録画するには、Clipy の Chrome 拡張機能か、clipy.online の Web レコーダーをお使いください。",
       "noWindowFrames": "Clipy がそのウィンドウをキャプチャできなかったため、録画を停止し、何もアップロードしませんでした。ウィンドウが開いていて最小化されていないこと、システム設定 > プライバシーとセキュリティ > 画面収録 で Clipy がオンになっていることを確認して、もう一度お試しください。",
       "unreadableScreenFrames": "Clipy が画面から送られた映像を録画できなかったため、録画を停止し、何もアップロードしませんでした。もう一度お試しいただくか、別のディスプレイやウィンドウを選んでください。",
       "updateWindows": "画面録画には Windows 10 バージョン 1903 以降が必要です。設定 > Windows Update で Windows を更新してから、もう一度お試しください。",
@@ -107,15 +138,61 @@
       "micStartFailedWindows": "Clipy がマイクを開始できなかったため、この録画にはマイクの音声がありません。設定 > プライバシーとセキュリティ > マイク を開いてデスクトップ アプリにマイクの使用を許可するか、別のマイクを選んでください。",
       "micSilentWindows": "マイクの入力が検出されません。マイクがミュートになっていないこと、設定 > プライバシーとセキュリティ > マイク で許可されていることを確認するか、別の入力を選んでください。",
       "micStoppedWindows": "マイクの入力が検出されません。マイクからの音声が止まりました。接続されていることを確認するか、別の入力を選んでください。",
+      "micStartFailedLinux": "Clipy がマイクを開始できなかったため、この録画にはマイクの音声がありません。マイクが接続され、サウンド設定でミュートになっていないことを確認するか、別のマイクを選んでください。",
+      "micSilentLinux": "マイクの入力が検出されません。サウンド設定でマイクがミュートになっていないことを確認するか、別の入力を選んでください。",
       "talkKeyUnsupported": "キーを1つだけ使ってください: Option、右 Option、Control、Fn、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Command を押していると Control でハイライトできません。",
       "dictationMicUnavailable": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、システム設定のプライバシーとセキュリティにあるマイクへのアクセスを確認してください。",
       "talkKeyInUse": "そのキーはもう一方の録り方で使われています(Option には右 Option も含まれます)。別のキーを選ぶか、先にそちらで解除してください。",
       "dictationMicUnavailableWindows": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、Windows の設定のプライバシーとセキュリティ、マイクでアクセスがオンになっているかを確認してください。",
-      "talkKeyUnsupportedWindows": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Windows キーは Win+H などの Windows のショートカットに使われます。"
+      "talkKeyUnsupportedWindows": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Windows キーは Win+H などの Windows のショートカットに使われます。",
+      "waylandNoPortalLinux": "Clipy はデスクトップの画面共有ポータルを通じて Wayland を録画しますが、このセッションにはポータルがありません。xdg-desktop-portal とお使いのデスクトップ用のバックエンド（xdg-desktop-portal-gnome、-kde、-wlr、または -hyprland）をインストールしてログインし直すか、ログイン画面で「X11」または「Xorg」セッションを選んでください。",
+      "x11NoDisplayLinux": "Clipy が X11 ディスプレイに接続できなかったため、画面を録画できません。デスクトップ セッションから Clipy を起動して（DISPLAY が設定されている必要があります）、もう一度お試しください。",
+      "waylandPickWindowLinux": "Wayland では、ウィンドウはシステムのダイアログで選びます。「システムのダイアログで選択」を選んでから、そこでウィンドウを選んでください。",
+      "waylandNoAreaLinux": "Wayland では、画面の一部の録画にはまだ対応していません。代わりに画面かウィンドウを録画してください。",
+      "displayDisconnectedLinux": "録画中のディスプレイが切断されたため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "x11ServerGoneLinux": "Clipy と X11 ディスプレイの接続が切れたため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "screenShareEndedLinux": "デスクトップから画面共有が停止されたため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "cameraEndedLinux": "カメラから映像が送られなくなったため、録画を停止しました。その時点までの内容はすべて保存されています。",
+      "portalNoPictureLinux": "画面共有ポータルは起動しましたが、映像が送られてきませんでした。",
+      "screenShareCancelledLinux": "システムのダイアログで画面共有がキャンセルされました。",
+      "portalMissingLinux": "この Wayland デスクトップには画面共有ポータルがありません。xdg-desktop-portal とお使いのデスクトップ用のバックエンド（xdg-desktop-portal-gnome、-kde、-wlr、または -hyprland）をインストールしてから、ログアウトしてログインし直してください。",
+      "portalNoWindowLinux": "このデスクトップの画面共有ポータルは、単一のウィンドウを共有できません。代わりに画面全体を録画してください。",
+      "portalNoScreenLinux": "このデスクトップの画面共有ポータルは、画面を共有できません。",
+      "sharedSourceGoneLinux": "共有中の画面またはウィンドウが使えなくなりました（閉じられた、取り外された、またはデスクトップから共有が停止された）。",
+      "x11DisplayUnsetLinux": "X11 セッションですが DISPLAY が設定されていないため、録画できる画面がありません。ターミナルやサービスからではなく、デスクトップ セッションから Clipy を起動してください。",
+      "noGraphicalSessionLinux": "グラフィカル セッションが見つかりません（WAYLAND_DISPLAY も DISPLAY も設定されていません）。デスクトップ セッション内から Clipy を起動してください。",
+      "cameraPermissionLinux": "Clipy がカメラを開けません。お使いのユーザーがビデオ デバイスを使用できること（ほとんどのシステムでは「video」グループ）を確認してから、もう一度お試しください。",
+      "cameraBusyLinux": "カメラは別のアプリで使用中です。そのアプリでカメラを閉じてから、もう一度お試しください。",
+      "talkKeyUnsupportedLinux": "キーを1つだけ使ってください: Ctrl、右 Ctrl、右 Shift、または F1 から F20。文字キーは押している間に入力されてしまい、Alt は離すとアプリのメニューが開き、Super キーはデスクトップのショートカットに使われます。",
+      "dictationMicUnavailableLinux": "マイクを開けませんでした。Clipy の録画設定で選んだマイクと、サウンド設定でミュートになっていないかを確認してください。",
+      "localUploadBusyRecording": "まず現在の録画を終えてから、この録画をアップロードしてください。",
+      "localUploadBusyUpload": "別のアップロードが実行中です。終わってからもう一度お試しください。",
+      "localUploadMissingVideo": "この録画の動画ファイルが見つからないため、アップロードできるものがありません。",
+      "localUploadNotSealed": "先に録画を停止してから、アップロードしてください。",
+      "localUploadSignIn": "この録画をアップロードするには Clipy にサインインしてください。",
+      "localUploadCancelled": "アップロードをキャンセルしました。",
+      "localUploadFailed": "アップロードが完了しませんでした。接続を確認して、もう一度お試しください。",
+      "advancedDuringRecording": "先に録画を終了するかキャンセルしてください。詳細設定は次の録画から反映されます。"
+    },
+    "sources": {
+      "chooseInSystemDialogLinux": "システムのダイアログで選択"
+    },
+    "shortcuts": {
+      "toggleRecordingLinux": "録画を開始または停止"
+    },
+    "updateBlocked": {
+      "recording": "録画中です。再起動する前に録画を停止してください。",
+      "upload": "アップロードの完了を待っています。少ししてからもう一度お試しください。",
+      "talkTake": "Clipy が話した内容を貼り付けています。少ししてからもう一度お試しください。",
+      "localProcessing": "ローカル録画を処理しています。準備ができたらもう一度お試しください。",
+      "meetingProcessing": "ミーティングノートを作成しています。準備ができたらもう一度お試しください。",
+      "modelDownload": "文字起こしモデルをダウンロードしています。完了したらもう一度お試しください。",
+      "noneStaged": "インストールできるアップデートはまだありません。"
     }
   },
   "app": {
     "loading": "Clipy を読み込み中…",
+    "computer": "コンピューター",
     "localEditionMismatch": {
       "title": "Clipy Local のビルドが一致していません",
       "body": "ウィンドウは Clipy Local 用にビルドされていますが、実行中のアプリは {binary} です。両方を同じエディションにそろえるには、pnpm tauri:build（または pnpm tauri:dev）で再ビルドしてください。",
@@ -155,10 +232,9 @@
     "delete": "削除",
     "sectionLabel": "ローカル録画",
     "openingSignIn": "サインインを開いています…",
-    "signInToRecord": "サインインしてローカルに録画",
+    "signInToRecord": "サインインして共有リンクを使う",
     "totalOnDevice": "この {device} に {size} · 保持しない録画は {days} 日後に削除",
     "totalOnDeviceNever": "この {device} に {size} · 自動では削除されません",
-    "windowsAudio": "音声は Clipy のサーバーで文字起こしされ、その後サーバーから削除されます。動画はこの PC に残ります。",
     "hidePrevious": "以前の録画を非表示",
     "previous": "以前の録画（{count}）",
     "fullApp": {
@@ -182,7 +258,8 @@
       "enhance": "補正",
       "video": "ビデオとオーディオ",
       "preferences": "環境設定",
-      "shortcuts": "ショートカット"
+      "shortcuts": "ショートカット",
+      "advanced": "詳細"
     },
     "clipboardSubtitle": {
       "off": "以前コピーしたものを何でも貼り付けられます。この {device} にだけ保存されます。",
@@ -283,7 +360,6 @@
     "localEditionInfo": "ローカル録画とその AREC コンテキストは、この {device} の Clipy フォルダーに保存され、保持しない場合は {days} 日後に削除されます。",
     "localEditionInfoNever": "ローカル録画とその AREC コンテキストは、この {device} の Clipy フォルダーに保存され、自動では削除されません。",
     "localInfoNever": "ローカル録画とその AREC コンテキストは、この {device} の Clipy フォルダーに保存され、自動では削除されません。クラウド録画は、アップロードが終わるまでだけローカルにコピーを残します。",
-    "localInfoWindows": "Local AI は音声を Clipy のサーバーで文字起こしし、その後サーバーから削除します。動画はこの PC から出ません。",
     "retention": {
       "title": "ローカル録画の保存期間",
       "subtitle": "保持しない古い録画はゴミ箱に移動します。",
@@ -312,6 +388,31 @@
       "title": "言語",
       "subtitle": "メニュー、ウィンドウ、通知。システムのデフォルトは {os} の言語に従います。",
       "label": "言語"
+    },
+    "advanced": {
+      "intro": "Clipy 自体の問題を見せるときに使います（サポートから依頼された場合など）。変更は次の録画から反映されます。",
+      "mode": {
+        "title": "詳細モード",
+        "subtitle": "下のオプションを有効にします。オフのとき、録画に Clipy のウィンドウは映りません。"
+      },
+      "controls": {
+        "title": "録画に Clipy のコントロールを表示",
+        "subtitle": "録画ドック、そのヒント、カメラのツールバーが録画に映ります。",
+        "linux": "Linux では画面上のすべてのウィンドウが録画されるため、Clipy のコントロールはすでに録画に映っています。"
+      },
+      "clipboard": {
+        "title": "録画にクリップボードピッカーを表示",
+        "subtitle": "ピッカーとコピーした内容が録画に映ります。共有する前に録画を確認してください。",
+        "linux": "録画中にピッカーを開けるようになり、コピーした内容とともに録画に映ります。共有する前に録画を確認してください。"
+      },
+      "overlay": {
+        "title": "録画にデバッグ表示を入れる",
+        "subtitle": "録画範囲の上の隅に小さなパネルを表示し、フレームレート、音声、アップロード、メモリなど録画中の数値をリアルタイムで示します。このパネルも録画に残ります。"
+      },
+      "footer": {
+        "mac": "1つのウィンドウだけを録画した場合は映りません。画面全体か範囲を録画してください。",
+        "other": "これらをオンにして作成した録画には、Clipy のウィンドウが映っていることが記録されます。"
+      }
     }
   },
   "ui": {
@@ -548,6 +649,7 @@
     "camera": {
       "permissionBubble": "カメラバブルにはカメラの許可が必要です。システム設定で Clipy のカメラへのアクセスを有効にしてください。",
       "noCamera": "カメラが検出されません。バブルを使うには、カメラを接続するか MacBook を開いてください。",
+      "noCameraOnDevice": "カメラが検出されません。バブルを使うには、カメラを接続してください。",
       "failedToStart": "カメラを開始できませんでした：{error}",
       "settingsUnavailable": "カメラの設定を使用できません：{error}",
       "permissionList": "カメラバブルを使うにはカメラの許可が必要です。システム設定で Clipy のカメラへのアクセスを有効にしてください。",
@@ -643,6 +745,11 @@
     "change": "変更",
     "settings": "設定",
     "noWindows": "表示中のウィンドウがありません。ウィンドウを開いてもう一度お試しください。",
+    "olderMacos": {
+      "note": "Clipy の Mac アプリは macOS 13 (Ventura) 以降で画面を録画します。この Mac では、Clipy の Chrome 拡張機能か clipy.online の Web レコーダーで録画してください。",
+      "noteLocal": "{app} は macOS 13 (Ventura) 以降で画面を録画します。",
+      "getExtension": "拡張機能を入手"
+    },
     "videoStays": "動画はこの {device} に残ります",
     "uploadsWhileRecording": "録画しながらアップロードし、終わったらリンクを用意します",
     "open": "開く",
@@ -684,6 +791,22 @@
       "confirmTitle": "この{device}からサインアウトしますか？",
       "confirmBody": "録画はライブラリに残ります。次にサインインした人は自分のアカウントに録画します。",
       "cancel": "キャンセル"
+    },
+    "localPitch": {
+      "notNow": "今はしない",
+      "cards": {
+        "shareTrial": {
+          "title": "リンクで共有",
+          "body": "Clipy にサインインすると、どの録画も誰でも見られるリンクになります。視聴に登録は不要です。相手の AI エージェントも同じリンクを読み取れます。",
+          "cta": "無料トライアルを開始",
+          "note": "{days} 日間の無料トライアル、カード不要。"
+        },
+        "lifetime": {
+          "title": "Clipy Pro、買い切り",
+          "body": "一度の支払いで、すべてのデバイスでずっと Pro。",
+          "cta": "買い切りを入手"
+        }
+      }
     }
   },
   "notes": {
@@ -861,8 +984,7 @@
       "local_ai": {
         "title": "Local AI",
         "label": "Local AI",
-        "blurbMac": "録画をこの Mac に残します。録画はローカルにとどまり、Clipy が文字起こしとエージェントが読める AREC を作成します。",
-        "blurbWindows": "録画をこの PC に残します。動画が外に出ることはありません。音声は Clipy のサーバーで文字起こしされ、その後削除されます。"
+        "blurbMac": "録画をこの Mac に残します。録画はローカルにとどまり、Clipy が文字起こしとエージェントが読める AREC を作成します。"
       },
       "agent": {
         "title": "エージェントに録画させる",
@@ -1261,5 +1383,65 @@
       "crop": "残したい範囲をドラッグしてください。切り抜きはコピーまたはアップロード時に適用されます。",
       "cut": "行に沿って下へ、または列に沿って横へドラッグすると、その帯を切り取り、コピーまたはアップロード時に残りをつなげます。帯をクリックすると、やはり残せます。"
     }
+  },
+  "cursorTrail": {
+    "offCapture": "この画面は録画されていません。Clipy は別のディスプレイを録画しています。"
+  },
+  "library": {
+    "generate": {
+      "title": "生成",
+      "subtitle": "この録画を、送れるドキュメントにします。",
+      "types": {
+        "sop": {
+          "label": "SOP",
+          "description": "録画を見なくてもチームが従える標準作業手順書。録画に映る各ステップにスクリーンショットが付きます。"
+        },
+        "how_to_guide": {
+          "label": "ハウツーガイド",
+          "description": "初めて行う人向けに書かれた、スクリーンショット付きのステップごとの手順です。"
+        },
+        "bug_report": {
+          "label": "バグレポート",
+          "description": "そのまま登録できるバグレポート：何が壊れたか、再現手順、期待される動作と実際の動作。"
+        },
+        "qa_steps": {
+          "label": "QA 手順",
+          "description": "番号付きの手順と各手順の期待結果をまとめた、テスターがそのまま実行できるテスト計画です。"
+        },
+        "pr_description": {
+          "label": "PR の説明",
+          "description": "プルリクエストの説明：何を変えたか、なぜか、録画でどう動作が確認できるか。"
+        },
+        "code_doc": {
+          "label": "コードドキュメント",
+          "description": "録画に映るコード、システム、動作の技術ドキュメントです。"
+        }
+      },
+      "generate": "{label}を生成",
+      "generating": "{label}を作成中…",
+      "regenerate": "再生成",
+      "generatedAt": "{time}に生成",
+      "copy": "テキストをコピー",
+      "copied": "コピーしました",
+      "saveWord": "Word として保存…",
+      "saving": "保存中…",
+      "savePdf": "PDF として保存…",
+      "disclosure": "ドキュメントを作成するため、文字起こし、キーモーメントの説明、クリックした要素のラベルを Clipy に送信します。動画とスクリーンショットはこの{device}に残り、ドキュメントは録画の隣に保存されます。"
+    }
+  },
+  "cloudUpload": {
+    "upload": "Clipy にアップロード",
+    "uploading": "アップロード中… {percent}%",
+    "uploadingIndeterminate": "アップロード中…",
+    "cancel": "キャンセル",
+    "copyLink": "リンクをコピー",
+    "copied": "リンクをコピーしました",
+    "open": "Clipy で開く",
+    "openShort": "開く",
+    "uploaded": "Clipy にあります",
+    "notSealed": "録画の保存が終わると使えます。",
+    "hint": "この録画を Clipy ライブラリに追加し、共有リンクをコピーします。この {device} のコピーはそのまま残ります。",
+    "title": "リンクで共有",
+    "body": "この録画を共有リンク付きで Clipy ライブラリに追加します。リンクを知っている人なら登録なしで視聴できます。Clipy が文字起こし、要約、主要な場面の抽出を行います。動画とそのクリック・ポインターのデータは Clipy に送られ、この {device} のコピーはそのまま残ります。"
   }
 }

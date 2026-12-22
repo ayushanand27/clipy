@@ -3,19 +3,22 @@
  * child process (see localWorker.ts). Nothing leaves the machine.
  */
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { throwIfAborted } from "./audio.js";
 import {
   groupTokensIntoSegments,
+  mergeChunkTokens,
   planChunks,
-  tokensInCore,
+  speechSpan,
   toTimeline,
   trimToSpeech,
   type ChunkPlan,
   type ChunkPlanOptions,
+  type ChunkTokenResult,
   type RelativeSegment,
   type SilenceSpan,
 } from "./chunking.js";
@@ -107,7 +110,29 @@ function workerPath(): { path: string; execArgv: string[] } {
   const js = fileURLToPath(new URL("./localWorker.js", import.meta.url));
   if (existsSync(js)) return { path: js, execArgv: [] };
   // Running from source (tests): Node 22.18+ strips the type annotations itself.
-  return { path: fileURLToPath(new URL("./localWorker.ts", import.meta.url)), execArgv: ["--no-warnings"] };
+  const ts = fileURLToPath(new URL("./localWorker.ts", import.meta.url));
+  if ((process.features as { typescript?: unknown }).typescript) return { path: ts, execArgv: ["--no-warnings"] };
+  // An older Node (20.19 is supported) cannot run the .ts file, so transpile it
+  // with the package's TypeScript, which is installed whenever source runs.
+  return { path: transpiledWorker(ts), execArgv: [] };
+}
+
+function transpiledWorker(ts: string): string {
+  const typescript = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+  const source = readFileSync(ts, "utf8");
+  const out = typescript.transpileModule(source, {
+    compilerOptions: { module: typescript.ModuleKind.ESNext, target: typescript.ScriptTarget.ES2022 },
+  }).outputText;
+  // Under node_modules, so the worker's own require() still finds packages.
+  const dir = fileURLToPath(new URL("../node_modules/.cache/clipy-transcribe/", import.meta.url));
+  const file = `${dir}localWorker-${createHash("sha256").update(out).digest("hex").slice(0, 16)}.mjs`;
+  if (!existsSync(file)) {
+    mkdirSync(dir, { recursive: true });
+    // Parallel test files may get here together; a rename never leaves a half-written file.
+    writeFileSync(`${file}.${process.pid}`, out);
+    renameSync(`${file}.${process.pid}`, file);
+  }
+  return file;
 }
 
 export interface PieceAnswer {
@@ -263,12 +288,12 @@ export async function transcribeLocal(
   const noSpeech = await piecesWithoutSpeech(input, plan, model === "english-fast" ? "strict" : "invents");
   // Parakeet loses speech in a piece that is mostly dead silence (it normalises
   // over the whole piece), so each piece is trimmed to its speech first.
-  const quiet = input.noSpeech ? await input.noSpeech() : [];
+  const quiet = input.noSpeech ? await input.noSpeech() : undefined;
   throwIfAborted(input.signal);
   const withSpeech = plan.filter((p) => !noSpeech.has(p.index));
   // Trim dead silence off the audio actually sent; a piece's owned core is
   // unchanged, so gaps and token cores still come from the untrimmed piece.
-  const trimmed = withSpeech.map((p) => trimPieceToSpeech(p, quiet));
+  const trimmed = withSpeech.map((p) => trimPieceToSpeech(p, quiet ?? []));
 
   const job: Job = {
     config,
@@ -298,7 +323,7 @@ export async function transcribeLocal(
 
   // Token-level merge for models with token times (Parakeet), so a sentence
   // running across a cut is kept once; one segment per piece otherwise (Whisper).
-  const timed: Array<{ token: string; t: number }> = [];
+  const tokenPieces: ChunkTokenResult[] = [];
   const wholePieces: RelativeSegment[] = [];
   const gaps: TranscriptGap[] = plan.filter((p) => noSpeech.has(p.index)).map((p) => pieceGap(p, NO_SPEECH_GAP_REASON));
   const langs = new Map<string, number>();
@@ -314,15 +339,16 @@ export async function transcribeLocal(
     succeeded++;
     if (a.lang) langs.set(a.lang, (langs.get(a.lang) ?? 0) + 1);
     if (a.tokens.length > 0 && a.timestamps.length === a.tokens.length) {
-      timed.push(...tokensInCore(audio, a.tokens, a.timestamps));
+      // The core is the piece's own; the audio bounds are the trimmed ones actually sent.
+      tokenPieces.push({ plan: audio, tokens: a.tokens, timestamps: a.timestamps });
     } else {
       // Whisper gives no token times: one segment over the speech in the piece.
       const text = a.text.trim();
-      const span = trimToSpeech(silences, audio.extractStartSec, audio.extractStartSec + audio.extractDurSec);
-      if (text) wholePieces.push({ start: span.startSec, end: span.endSec, text });
+      const span = speechSpan(silences, audio.extractStartSec, audio.extractStartSec + audio.extractDurSec, quiet);
+      if (text && span) wholePieces.push({ start: span.startSec, end: span.endSec, text });
     }
   }
-  timed.sort((x, y) => x.t - y.t);
+  const timed = mergeChunkTokens(tokenPieces);
   // A segment ends a short tail after its last token's start, which runs past
   // the audio when speech goes on to the end, so it is cut at the end.
   const segments = toTimeline(

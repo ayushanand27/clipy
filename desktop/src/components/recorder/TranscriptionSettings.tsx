@@ -4,6 +4,7 @@ import {
   cancelTranscriptionModelDownload,
   deleteTranscriptionModel,
   downloadTranscriptionModel,
+  getClipyTranscription,
   getTranscriptionSettings,
   onModelAutoDownload,
   onTranscriptionModelProgress,
@@ -12,7 +13,11 @@ import {
   type TranscriptionModelDto,
   type TranscriptionSettingsDto,
 } from "../../lib/bridge";
-import { isWindows } from "../../lib/platform";
+import { deviceName, hasAppleSpeech } from "../../lib/platform";
+
+/** Windows and Linux have no Apple Speech: a downloaded model is the engine,
+ *  with one-click Delete and the engine menu (the Windows layout). */
+const pcLayout = !hasAppleSpeech;
 import { InlineSelect, SectionTitle, SettingRow } from "./ui";
 
 const APPLE = "apple";
@@ -29,7 +34,10 @@ function Badge({ children, tone }: { children: ReactNode; tone: "flash" | "ok" }
 }
 
 /**
- * Settings → Transcription.
+ * Settings → Transcription, the models on this computer. They transcribe
+ * everything when "Transcribe with" (`TranscribeWith`) is On this Mac, and
+ * are the fallback when it is the cloud (`cloud`): the model in use is then
+ * marked Fallback rather than In use.
  *
  * Mac: the default model for this Mac on top, marked Recommended (Parakeet
  * English on the Neural Engine on Apple silicon, the Parakeet 110M word-list
@@ -48,7 +56,7 @@ function Badge({ children, tone }: { children: ReactNode; tone: "flash" | "ok" }
  * PC's language (and the model in use when it is another one), each with
  * Download and Delete; nothing downloads by itself there.
  */
-export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
+export function TranscriptionSettings({ heading, cloud = false }: { heading?: string; cloud?: boolean } = {}) {
   const t = useTranslations("desktop.settings.transcription");
   const [settings, setSettings] = useState<TranscriptionSettingsDto | null>(null);
   const [progress, setProgress] = useState<Record<string, number>>({});
@@ -57,6 +65,15 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
   const [error, setError] = useState<{ model?: string; message: string } | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // Windows and Linux: a PC too slow for a speech model, where Clipy cloud
+  // is recommended and a model is only its fallback.
+  const [slowPc, setSlowPc] = useState(false);
+  useEffect(() => {
+    if (!pcLayout) return;
+    getClipyTranscription()
+      .then((state) => setSlowPc(Boolean(state?.supported && state.recommended?.lowEnd)))
+      .catch(() => setSlowPc(false));
+  }, []);
 
   const refresh = useCallback(() => {
     getTranscriptionSettings()
@@ -117,7 +134,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
 
   const remove = useCallback(async (model: string) => {
     setError(null);
-    if (isWindows) {
+    if (pcLayout) {
       try {
         setSettings(await deleteTranscriptionModel(model));
       } catch (err) {
@@ -139,7 +156,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
   if (!settings?.supported) return null;
   const installed = settings.models.filter((model) => model.installed);
   const engines = [
-    { value: APPLE, label: isWindows ? t("engine.builtInWindows") : t("engine.apple") },
+    { value: APPLE, label: pcLayout ? t("engine.builtInWindows") : t("engine.apple") },
     ...installed.map((model) => ({ value: model.id, label: model.label })),
   ];
   const recommended = settings.models.filter((model) => model.recommended);
@@ -164,7 +181,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
         ? t("model.needsDictionary", { size: megabytes(extra) })
         : model.installed
           ? t("model.installed", {
-              size: megabytes(isWindows ? model.sizeBytes : (model.diskBytes ?? model.sizeBytes)),
+              size: megabytes(pcLayout ? model.sizeBytes : (model.diskBytes ?? model.sizeBytes)),
             })
           : t("model.size", { size: megabytes(model.sizeBytes) });
     // Windows keeps one-click Delete and the engine menu, and shows each
@@ -183,7 +200,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
           {t("model.download")}
         </button>
       );
-    } else if (isWindows) {
+    } else if (pcLayout) {
       // One click deletes; the engine menu above chooses.
       trailing = (
         <button type="button" onClick={() => void remove(model.id)} className={LINK}>
@@ -234,8 +251,11 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
           title={title(
             model.label,
             <>
-              {model.recommended && <Badge tone="flash">{t("recommended")}</Badge>}
-              {active && !isWindows && <Badge tone="ok">{t("inUse")}</Badge>}
+              {model.recommended && <Badge tone="flash">{slowPc ? t("recommendedFallback") : t("recommended")}</Badge>}
+              {model.multilingual && !model.recommended && (
+                <Badge tone="flash">{t("recommendedMultilingual")}</Badge>
+              )}
+              {active && !pcLayout && <Badge tone="ok">{cloud ? t("fallback") : t("inUse")}</Badge>}
             </>,
           )}
           subtitle={subtitle}
@@ -252,7 +272,7 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
   const appleRow = (
     <SettingRow
       key={APPLE}
-      title={title(t("engine.apple"), appleActive && <Badge tone="ok">{t("inUse")}</Badge>)}
+      title={title(t("engine.apple"), appleActive && <Badge tone="ok">{cloud ? t("fallback") : t("inUse")}</Badge>)}
       subtitle={t("apple.subtitle")}
       trailing={
         appleActive ? null : (
@@ -268,13 +288,16 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
     <>
       <SectionTitle>{heading ?? t("title")}</SectionTitle>
       <p className="px-5 pb-1 text-[12px] leading-snug text-ink-secondary">
-        {isWindows ? t("introWindows") : t("intro")}
+        {cloud && !pcLayout ? t("introCloud") : pcLayout ? t("introWindows", { device: deviceName }) : t("intro")}
       </p>
+      {slowPc && (
+        <p className="px-5 pb-1 text-[12px] font-medium leading-snug text-ink-text">{t("slowPc", { device: deviceName })}</p>
+      )}
       <SettingRow
-        title={t("engine.title")}
+        title={t("engine.title", { device: deviceName })}
         subtitle={
           settings.engine === APPLE
-            ? isWindows
+            ? pcLayout
               ? t("engine.builtInWindowsHint")
               : t("engine.appleHint")
             : t("engine.modelHint")
@@ -282,13 +305,13 @@ export function TranscriptionSettings({ heading }: { heading?: string } = {}) {
         trailing={
           <InlineSelect<string>
             value={settings.engine}
-            ariaLabel={t("engine.title")}
+            ariaLabel={t("engine.title", { device: deviceName })}
             items={engines}
             onChange={(engine) => void choose(engine)}
           />
         }
       />
-      {isWindows ? (
+      {pcLayout ? (
         settings.models.map(modelRow)
       ) : (
         <>

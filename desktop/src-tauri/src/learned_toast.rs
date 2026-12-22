@@ -144,7 +144,9 @@ mod mac {
         .inner_size(WIDTH, BASE_HEIGHT + LINE_HEIGHT)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        // Windows draws an undecorated window's shadow as a square
+        // 1px frame around the rounded card.
+        .shadow(!cfg!(target_os = "windows"))
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)

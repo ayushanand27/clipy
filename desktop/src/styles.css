@@ -796,6 +796,85 @@ body,
   animation: countdown-sweep 1s linear both;
 }
 
+/* Debug overlay (Settings → Advanced): live recorder numbers, recorded
+   with the take. Opaque so it reads over any screen, in a small
+   transparent window, so no outer shadow or backdrop-filter. */
+.debug-overlay {
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #0a0d16;
+  color: #e8ebf2;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.debug-overlay-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.debug-overlay-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 9999px;
+  background: #ff4d29;
+}
+
+.debug-overlay-dot[data-paused] {
+  background: #f5b13d;
+}
+
+.debug-overlay-muted {
+  margin-left: auto;
+  font-weight: 400;
+  color: rgba(232, 235, 242, 0.62);
+}
+
+.debug-overlay dl {
+  margin: 0;
+}
+
+.debug-overlay-row {
+  display: flex;
+  gap: 8px;
+}
+
+.debug-overlay-row dt {
+  width: 44px;
+  flex: none;
+  color: rgba(232, 235, 242, 0.62);
+}
+
+.debug-overlay-row dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.debug-overlay-warnings {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.debug-overlay-warnings li {
+  color: #f5b13d;
+  font-weight: 600;
+}
+
+.debug-overlay-warnings li[data-severe] {
+  color: #ff6b4d;
+}
+
 /* Dictation pill (Dictate key): a dark capsule in the countdown's colours
    with Clipy orange bars. Like the countdown it sits in a small transparent
    window, so no outer shadow and no backdrop-filter (both paint a dark
@@ -1106,20 +1185,23 @@ a.cursor-target-zone {
   box-shadow: none !important;
 }
 
-/* Windows: soften the camera bubble's shadow.
+/* Windows and Linux: soften the camera bubble's shadow.
  *
- * WGC captures the bubble window as part of the display, so the shadow is
- * baked into the recording rather than just being on-screen chrome. macOS has
- * dedicated work to keep that halo out of the capture; Windows has none, so
- * the macOS-tuned depth reads as a heavy dark ring around the camera in the
- * final video. Scoped so macOS keeps its original treatment. */
-[data-os="windows"] .webcam-layout-bubble {
+ * WGC (and X11 screen capture on Linux) captures the bubble window as part of
+ * the display, so the shadow is baked into the recording rather than just
+ * being on-screen chrome. macOS has dedicated work to keep that halo out of
+ * the capture; Windows and Linux have none, so the macOS-tuned depth reads as
+ * a heavy dark ring around the camera in the final video. Scoped so macOS
+ * keeps its original treatment. */
+[data-os="windows"] .webcam-layout-bubble,
+[data-os="linux"] .webcam-layout-bubble {
   box-shadow:
     0 4px 10px -4px rgba(7, 10, 18, 0.42),
     inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-[data-os="windows"] .webcam-layout-bubble[data-webcam-shape="square"] {
+[data-os="windows"] .webcam-layout-bubble[data-webcam-shape="square"],
+[data-os="linux"] .webcam-layout-bubble[data-webcam-shape="square"] {
   box-shadow:
     0 6px 14px -6px rgba(7, 10, 18, 0.48),
     0 0 0 1px rgba(255, 255, 255, 0.1),
@@ -7430,4 +7512,41 @@ a.cursor-target-zone {
     width: 100%;
     opacity: 0.5;
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * A generated document (Library, Generate): on screen and in its PDF.
+ * ------------------------------------------------------------------------ */
+.local-doc {
+  font-size: 14px;
+  line-height: 1.65;
+  color: rgb(var(--rc-ink-text));
+}
+.local-doc h1 { font-size: 22px; font-weight: 700; line-height: 1.25; margin: 0 0 14px; }
+.local-doc h2 { font-size: 17px; font-weight: 650; margin: 22px 0 8px; }
+.local-doc h3, .local-doc h4 { font-size: 15px; font-weight: 650; margin: 18px 0 6px; }
+.local-doc p { margin: 0 0 10px; }
+.local-doc ol, .local-doc ul { margin: 0 0 12px; padding-left: 22px; }
+.local-doc ol { list-style: decimal; }
+.local-doc ul { list-style: disc; }
+.local-doc li { margin: 4px 0; }
+.local-doc li > p { margin: 0 0 4px; }
+.local-doc strong { font-weight: 650; }
+.local-doc code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9em; padding: 1px 5px; border-radius: 5px; background: rgba(127, 127, 127, 0.14); }
+.local-doc pre { padding: 10px 12px; border-radius: 8px; background: rgba(127, 127, 127, 0.12); overflow-x: auto; margin: 0 0 12px; }
+.local-doc pre code { padding: 0; background: none; }
+.local-doc a { color: #1f5bd6; text-decoration: underline; }
+.local-doc img { display: block; max-width: 100%; max-height: 420px; margin: 8px 0 16px; border-radius: 8px; border: 1px solid rgba(127, 127, 127, 0.25); }
+.local-doc blockquote { border-left: 3px solid rgba(127, 127, 127, 0.35); padding-left: 12px; margin: 0 0 12px; }
+.local-doc hr { border: 0; border-top: 1px solid rgba(127, 127, 127, 0.3); margin: 18px 0; }
+
+/* Save as PDF prints only the document. */
+#clipy-print-root { display: none; }
+@media print {
+  html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  body > *:not(#clipy-print-root) { display: none !important; }
+  #clipy-print-root { display: block; color: #14161e; font-size: 12pt; }
+  #clipy-print-root img { max-height: none; break-inside: avoid; }
+  #clipy-print-root h1, #clipy-print-root h2, #clipy-print-root h3 { break-after: avoid; }
+  @page { margin: 18mm 16mm; }
 }

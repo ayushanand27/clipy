@@ -154,22 +154,61 @@ pub fn assemble(input: &Input) -> Meeting {
     }
 }
 
+/// A deliberately narrow English cue guard, not semantic polarity analysis.
+/// Keep this local: shared content words also serve unrelated note matching.
+fn has_english_negation(value: &str) -> bool {
+    value
+        .to_lowercase()
+        .replace(['’', '‘', 'ʼ'], "'")
+        .split(|c: char| !c.is_alphabetic() && c != '\'')
+        .any(|word| {
+            matches!(
+                word.trim_matches('\''),
+                "no" | "not"
+                    | "never"
+                    | "none"
+                    | "nobody"
+                    | "nothing"
+                    | "neither"
+                    | "nor"
+                    | "cannot"
+            ) || word.trim_matches('\'').ends_with("n't")
+        })
+}
+
 fn is_echo(seg: &TrackSegment, input: &Input) -> bool {
     let words = text::content_words(&seg.text);
     if words.len() >= ECHO_TEXT_MIN_WORDS {
-        let near: HashSet<String> = input
+        let nearby: Vec<&TrackSegment> = input
             .call
             .iter()
             .filter(|c| {
                 c.start_ms <= seg.end_ms + ECHO_WINDOW_MS
                     && c.end_ms + ECHO_WINDOW_MS >= seg.start_ms
             })
-            .flat_map(|c| text::content_words(&c.text))
             .collect();
-        let near: HashSet<&str> = near.iter().map(String::as_str).collect();
-        let (_, share) = text::containment(&words, &near);
-        if share >= ECHO_TEXT_SHARE {
-            return true;
+        // A similar call line with different explicit negation ("I approve"
+        // against "I do not approve") is a reply, not an echo, so the text
+        // match does not decide. The level check below still runs.
+        let negated = has_english_negation(&seg.text);
+        let contrary = nearby.iter().any(|c| {
+            if negated == has_english_negation(&c.text) {
+                return false;
+            }
+            let call_words = text::content_words(&c.text);
+            let call_set: HashSet<&str> = call_words.iter().map(String::as_str).collect();
+            text::containment(&words, &call_set).1 >= ECHO_TEXT_SHARE
+        });
+        if !contrary {
+            let near: HashSet<String> = nearby
+                .iter()
+                .flat_map(|c| text::content_words(&c.text))
+                .collect();
+            let near: HashSet<&str> = near.iter().map(String::as_str).collect();
+            let (_, share) = text::containment(&words, &near);
+            if share >= ECHO_TEXT_SHARE {
+                return true;
+            }
         }
     }
     if let (Some(mic), Some(call)) = (input.mic_level, input.call_level) {
@@ -309,14 +348,35 @@ const GREETINGS: &[&str] = &[
     "there",
 ];
 
+/// Marks that end a sentence or clause after a word, so the word that
+/// follows is not part of the same name: "I'm Priya. Welcome to the call."
+const CLAUSE_ENDS: &[char] = &['.', ',', '!', '?', ';', ':', '…', '–', '—'];
+
+/// Titles whose full stop does not end the sentence: "I'm Dr. Shah".
+const TITLES: &[&str] = &["dr", "mr", "mrs", "ms", "mx", "prof"];
+
 fn introduced_name(text: &str) -> Option<String> {
     // Transcribers write the apostrophe either way: "I'm" or "I’m".
     let text = text.replace('\u{2019}', "'");
-    let tokens: Vec<&str> = text
-        .split_whitespace()
-        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
-        .filter(|t| !t.is_empty())
-        .collect();
+    let not_word = |c: char| !c.is_alphanumeric() && c != '\'';
+    let mut tokens: Vec<&str> = Vec::new();
+    // Whether a sentence or clause ends right after the token at the same index.
+    let mut ends_clause: Vec<bool> = Vec::new();
+    for raw in text.split_whitespace() {
+        let word = raw.trim_matches(not_word);
+        let tail = &raw[raw.trim_end_matches(not_word).len()..];
+        let ends = tail.contains(CLAUSE_ENDS);
+        if word.is_empty() {
+            // Punctuation on its own ("Priya — Ben") ends the word before it.
+            if let Some(last) = ends_clause.last_mut() {
+                *last |= ends;
+            }
+            continue;
+        }
+        let title = tail.starts_with('.') && TITLES.contains(&word.to_lowercase().as_str());
+        tokens.push(word);
+        ends_clause.push(ends && !title);
+    }
     let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
     // "this is" opens the line, or follows only a greeting ("Hi, this is").
     let opens_line = |i: usize| lower[..i].iter().all(|w| GREETINGS.contains(&w.as_str()));
@@ -343,7 +403,9 @@ fn introduced_name(text: &str) -> Option<String> {
             continue;
         }
         let mut name = first.to_string();
-        if let Some(second) = tokens.get(at + 1) {
+        // A surname only when the name's sentence goes on: in "I'm Priya.
+        // Welcome", "Welcome" opens the next one.
+        if let Some(second) = tokens.get(at + 1).filter(|_| !ends_clause[at]) {
             if looks_like_name(second) {
                 name.push(' ');
                 name.push_str(second);
@@ -433,6 +495,183 @@ mod tests {
         assert_eq!(
             m.utterances[1].text,
             "That matches what we hear on support calls"
+        );
+    }
+
+    #[test]
+    fn explicit_disagreement_survives_echo_filtering() {
+        let positive = "I approve moving the production database migration to Friday.";
+        let negative = "I do not approve moving the production database migration to Friday.";
+        for (call_text, mic_text) in [(positive, negative), (negative, positive)] {
+            let call = [seg(1_000, 4_000, call_text)];
+            let mic = [seg(4_100, 7_000, mic_text)];
+            let m = assemble(&Input {
+                mic: &mic,
+                call: &call,
+                duration_ms: 7_000,
+                ..Default::default()
+            });
+            assert_eq!(m.echo_dropped, 0, "{:?}", m.utterances);
+            assert_eq!(m.utterances.len(), 2);
+            assert_eq!(m.utterances[1].speaker, YOU);
+            assert_eq!(m.utterances[1].text, mic_text);
+        }
+    }
+
+    #[test]
+    fn negation_controls_preserve_disagreement_and_real_echoes() {
+        let positive = "We approve moving the production database migration to Friday.";
+        for negative in [
+            "We do not approve moving the production database migration to Friday.",
+            "We don't approve moving the production database migration to Friday.",
+            "We don’t approve moving the production database migration to Friday.",
+            "We cannot approve moving the production database migration to Friday.",
+            "We won't approve moving the production database migration to Friday.",
+            "We never approve moving the production database migration to Friday.",
+        ] {
+            for (call_text, mic_text, dropped) in [
+                (positive, negative, 0),
+                (negative, positive, 0),
+                (negative, negative, 1),
+                (positive, positive, 1),
+            ] {
+                let call = [seg(1000, 4000, call_text)];
+                let mic = [seg(4100, 7000, mic_text)];
+                let m = assemble(&Input {
+                    mic: &mic,
+                    call: &call,
+                    ..Default::default()
+                });
+                assert_eq!(m.echo_dropped, dropped, "{call_text} / {mic_text}");
+                if dropped == 0 {
+                    assert!(m
+                        .utterances
+                        .iter()
+                        .any(|u| u.speaker == YOU && u.text == mic_text));
+                }
+            }
+        }
+        let call = [seg(1000, 4000, positive)];
+        let mic = [seg(8000, 10000, positive)];
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                ..Default::default()
+            })
+            .echo_dropped,
+            0
+        );
+    }
+
+    #[test]
+    fn unrelated_negation_and_contraction_variants_do_not_block_real_echoes() {
+        let expanded = "We do not approve moving the production database migration to Friday.";
+        for contracted in [
+            "We don't approve moving the production database migration to Friday.",
+            "We don’t approve moving the production database migration to Friday.",
+            "We donʼt approve moving the production database migration to Friday.",
+        ] {
+            for (call_text, mic_text) in [(expanded, contracted), (contracted, expanded)] {
+                let call = [seg(1000, 4000, call_text)];
+                let mic = [seg(4100, 7000, mic_text)];
+                assert_eq!(
+                    assemble(&Input {
+                        mic: &mic,
+                        call: &call,
+                        ..Default::default()
+                    })
+                    .echo_dropped,
+                    1
+                );
+            }
+        }
+        let positive = "We approve moving the production database migration to Friday.";
+        let call = [
+            seg(1000, 4000, positive),
+            seg(4100, 7000, "No flowers are blooming in the garden."),
+        ];
+        let mic = [seg(4100, 7000, positive)];
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                ..Default::default()
+            })
+            .echo_dropped,
+            1
+        );
+    }
+
+    #[test]
+    fn conflicting_text_leaves_the_decision_to_the_envelopes() {
+        let positive = "We approve moving the production database migration to Friday.";
+        let negative = "We do not approve moving the production database migration to Friday.";
+        let mic = [seg(4100, 7000, negative)];
+        let mut state = 17u64;
+        let mut noise = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            -40.0 + (state % 2000) as f32 / 100.0
+        };
+        let call_level: Vec<f32> = (0..400).map(|_| noise()).collect();
+        let independent: Vec<f32> = (0..400).map(|_| noise()).collect();
+        assert!(
+            level::follow_score(&call_level, &call_level, 4100, 7000).unwrap()
+                >= level::ECHO_CORRELATION
+        );
+        assert!(
+            level::follow_score(&independent, &call_level, 4100, 7000).unwrap()
+                < level::ECHO_CORRELATION
+        );
+        // The negation guard only stops the text match from calling the line
+        // an echo; a mic that follows the call's envelope is still one.
+        for (mic_level, dropped) in [(&call_level, 1), (&independent, 0)] {
+            for extra in [false, true] {
+                let mut call = vec![seg(1000, 4000, positive)];
+                if extra {
+                    call.push(seg(4100, 7000, negative));
+                }
+                let m = assemble(&Input {
+                    mic: &mic,
+                    call: &call,
+                    mic_level: Some(mic_level),
+                    call_level: Some(&call_level),
+                    ..Default::default()
+                });
+                assert_eq!(m.echo_dropped, dropped, "extra line: {extra}");
+                assert_eq!(
+                    m.utterances
+                        .iter()
+                        .any(|u| u.speaker == YOU && u.text == negative),
+                    dropped == 0
+                );
+            }
+        }
+        // Without similar contrary text the independent envelope path still works.
+        let call = [seg(1000, 4000, "The garden flowers look beautiful today.")];
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                mic_level: Some(&call_level),
+                call_level: Some(&call_level),
+                ..Default::default()
+            })
+            .echo_dropped,
+            1
+        );
+        assert_eq!(
+            assemble(&Input {
+                mic: &mic,
+                call: &call,
+                mic_level: Some(&independent),
+                call_level: Some(&call_level),
+                ..Default::default()
+            })
+            .echo_dropped,
+            0
         );
     }
 
@@ -551,6 +790,51 @@ mod tests {
         assert_eq!(introduced_name("So this is Monday's plan."), None);
         assert_eq!(introduced_name("I am Sorry about that."), None);
         assert_eq!(introduced_name("I am going to share."), None);
+    }
+
+    #[test]
+    fn a_name_ends_where_its_sentence_or_clause_ends() {
+        for line in [
+            "Hi everyone, I'm Priya. Welcome to the call.",
+            "I'm Priya. Let's get started.",
+            "Hi, this is Priya. Can everyone hear me?",
+            "My name is Priya, Ben is on the call too.",
+            "I'm Priya! Great to see you all.",
+            "I'm Priya; Ben will take notes.",
+            "I'm Priya \u{2014} Ben's manager.",
+            "I'm Priya\u{2026} Sorry, my mic was muted.",
+        ] {
+            assert_eq!(introduced_name(line).as_deref(), Some("Priya"), "{line:?}");
+        }
+        // A surname in the same sentence is still taken.
+        assert_eq!(
+            introduced_name("Hi, I'm Priya Shah. Welcome.").as_deref(),
+            Some("Priya Shah")
+        );
+        // A title's full stop does not end the sentence.
+        assert_eq!(
+            introduced_name("Hello, I'm Dr. Shah.").as_deref(),
+            Some("Dr Shah")
+        );
+    }
+
+    #[test]
+    fn a_voice_that_introduces_itself_then_goes_on_is_offered_only_its_name() {
+        let call = [seg(
+            0,
+            4_000,
+            "Hi everyone, I'm Priya. Welcome to the call.",
+        )];
+        let turns = [turn(0, 4_000, 0)];
+        let m = assemble(&Input {
+            call: &call,
+            turns: Some(&turns),
+            ..Default::default()
+        });
+        assert_eq!(
+            m.speaker("p1").unwrap().suggested_name.as_deref(),
+            Some("Priya")
+        );
     }
 
     #[test]

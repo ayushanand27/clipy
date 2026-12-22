@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LOCAL_EDITION } from "./edition";
+import { isLinux } from "./platform";
 
 /**
  * Typed wrappers around Rust-side `#[tauri::command]` handlers.
@@ -124,6 +125,17 @@ export interface RecordingMetadata {
 export function getNativeStudioBackgroundsDir(): Promise<NativeStudioBackgroundsDto> {
   if (LOCAL_EDITION) return cloudOnly();
   return invoke<NativeStudioBackgroundsDto>("get_native_studio_backgrounds_dir");
+}
+
+/** Tells the app the user chose (or left) "Use without an account", so the
+ *  tray, the hotkey and Local takes work while signed out. */
+/** Where this install came from (`"github"` for the GitHub package), or null. */
+export function getDistribution(): Promise<string | null> {
+  return invoke<string | null>("get_distribution");
+}
+
+export function setGuestMode(guest: boolean): Promise<void> {
+  return invoke("set_guest_mode", { guest });
 }
 
 export function requestCameraPermission(): Promise<void> {
@@ -633,6 +645,10 @@ export interface LocalRecordingProgressDto {
   /** A ready take whose transcript can be made again once a setting is
    * fixed (the speech model was not downloaded yet): offer Retry. */
   transcript_retry?: boolean;
+  /** Where this take lives on Clipy after Upload to Clipy. Official app only. */
+  cloud?: LocalCloudCopyDto | null;
+  /** This take is being uploaded to Clipy right now. Official app only. */
+  uploading?: boolean;
 }
 
 export function onLocalRecordingProgress(
@@ -975,6 +991,28 @@ export function restartToApplyUpdate(): Promise<void> {
   return invoke<void>("restart_to_apply_update");
 }
 
+/** "Later" on the update card: hide it for a day. Resolves to until when
+ * (unix ms). An older binary without the command hides it for this session
+ * only (null). */
+export async function snoozeUpdatePrompt(): Promise<number | null> {
+  if (LOCAL_EDITION) return null;
+  try {
+    return await invoke<number>("snooze_update_prompt");
+  } catch {
+    return null;
+  }
+}
+
+/** Until when (unix ms) "Later" still hides the update card, or null. */
+export async function getUpdatePromptSnoozedUntil(): Promise<number | null> {
+  if (LOCAL_EDITION) return null;
+  try {
+    return (await invoke<number | null>("get_update_prompt_snoozed_until")) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Download + install pending update, then relaunch the app. The promise
  * resolves only on failure; on success the process terminates before
  * resolution. */
@@ -1003,8 +1041,29 @@ export interface DesktopPermissionsDto {
   ready: boolean;
 }
 
+/** Linux has nothing to grant: X11 lets any app read the screen and the
+ *  input devices are plain ALSA/PipeWire and V4L2, and on Wayland the desktop
+ *  asks in its own "share your screen" dialog on every take. */
+export const LINUX_PERMISSIONS: DesktopPermissionsDto = {
+  screenRecording: "notNeeded",
+  accessibility: "notNeeded",
+  microphone: "notNeeded",
+  camera: "notNeeded",
+  ready: true,
+};
+
 export function checkDesktopPermissions(): Promise<DesktopPermissionsDto> {
-  return invoke<DesktopPermissionsDto>("check_desktop_permissions");
+  const check = invoke<DesktopPermissionsDto>("check_desktop_permissions");
+  // A Linux build whose Rust side does not answer this yet must not keep the
+  // recorder behind a setup screen that has nothing to set up.
+  return isLinux ? check.catch(() => LINUX_PERMISSIONS) : check;
+}
+
+/** The desktop session the app runs in, for the Linux setup step. */
+export type DesktopSessionKind = "x11" | "wayland" | "unknown";
+
+export function getDesktopSession(): Promise<DesktopSessionKind> {
+  return invoke<DesktopSessionKind>("get_desktop_session").catch(() => "unknown" as const);
 }
 
 /** Deep probe: whether ScreenCaptureKit will actually serve content. Can be
@@ -1360,6 +1419,12 @@ export function getCursorTrailAvailable(): Promise<boolean> {
   return invoke<boolean>("get_cursor_trail_available");
 }
 
+/** False only on macOS below 13, where the Mac app does not record the
+ * screen; true everywhere else. Read it through `useMacAppRecordsScreen`. */
+export function macAppRecordsScreen(): Promise<boolean> {
+  return invoke<boolean>("mac_app_records_screen");
+}
+
 export function getAppSettings(): Promise<AppSettings> {
   return invoke<AppSettings>("get_app_settings");
 }
@@ -1461,20 +1526,22 @@ export type TalkKind = "show" | "dictate";
 export type FnUsage = "nothing" | "input_source" | "emoji" | "dictation";
 
 export interface TalkSettingsDto {
-  /** False where talk is not built yet (everything but macOS and Windows). */
+  /** False where talk is not built (or not usable: Wayland on Linux). */
   supported: boolean;
   /** Show (words and a recording) is built here: macOS only for now. */
   showSupported: boolean;
   /** Pausing media during a take is built here: macOS only for now. */
   pauseMediaSupported: boolean;
   /** Which keys Settings offers and how it names them. */
-  platform: "mac" | "windows";
+  platform: "mac" | "windows" | "linux";
   /** The show key: words and recording. */
   key: TalkKey;
   /** The dictate key: words only. */
   dictateKey: TalkKey;
   /** Pause Apple Music, Spotify or the TV app while a take runs. Off by default. */
   pauseMedia: boolean;
+  /** Play a sound when a take starts, ends or is thrown away. On by default. */
+  sounds: boolean;
   fnUsage: FnUsage | null;
 }
 
@@ -1482,11 +1549,17 @@ export function getTalkSettings(): Promise<TalkSettingsDto> {
   return invoke<TalkSettingsDto>("get_talk_settings");
 }
 
-export function setTalkSettings(change: { key?: TalkKey; dictateKey?: TalkKey; pauseMedia?: boolean }): Promise<void> {
+export function setTalkSettings(change: {
+  key?: TalkKey;
+  dictateKey?: TalkKey;
+  pauseMedia?: boolean;
+  sounds?: boolean;
+}): Promise<void> {
   return invoke<void>("set_talk_settings", {
     key: change.key ?? null,
     dictateKey: change.dictateKey ?? null,
     pauseMedia: change.pauseMedia ?? null,
+    sounds: change.sounds ?? null,
   });
 }
 
@@ -1617,12 +1690,18 @@ export interface TranscriptionModelDto {
    * Windows the model for the PC's language.
    */
   recommended: boolean;
+  /**
+   * Marked "Recommended for multiple languages": the model to pick for
+   * speech in more than one language (Nemotron, else Whisper turbo). Absent
+   * from older builds.
+   */
+  multilingual?: boolean;
   /** Hears the dictionary while it transcribes (vocabulary boosting or hotwords). */
   hearsDictionary: boolean;
   /** Installed, but the dictionary helper is missing: its size, offered as a second download. */
   extraBytes?: number;
   /** What it transcribes, for its one-line description. Absent from older builds. */
-  scope?: "english" | "languages25" | "languages99";
+  scope?: "english" | "languages25" | "languages40" | "languages99";
   /** Space its files take on this Mac, when installed. */
   diskBytes?: number;
   /** Installed and this build can delete it (Remove model). */
@@ -1754,6 +1833,94 @@ export function getTranscriptCleanup(): Promise<TranscriptCleanupDto> {
 
 export function setTranscriptCleanup(removeFillers: boolean): Promise<TranscriptCleanupDto> {
   return invoke<TranscriptCleanupDto>("set_transcript_cleanup", { removeFillers });
+}
+
+/** Dictation styles, ids shared with the server (`lib/stt/style.ts`). */
+export type DictationStyleId = "default" | "formal" | "casual" | "very_casual" | "excited";
+export const DICTATION_STYLE_IDS: DictationStyleId[] = ["default", "formal", "casual", "very_casual", "excited"];
+
+export interface DictationStyleDto {
+  /** False in Clipy Local, which has no Clipy cloud to restyle with. */
+  supported: boolean;
+  /** Signed in to Clipy, so a style other than Default applies. */
+  available: boolean;
+  style: DictationStyleId;
+}
+
+export function getDictationStyle(): Promise<DictationStyleDto> {
+  return invoke<DictationStyleDto>("get_dictation_style");
+}
+
+export function setDictationStyle(style: DictationStyleId): Promise<DictationStyleDto> {
+  return invoke<DictationStyleDto>("set_dictation_style", { style });
+}
+
+/** Dictation languages, the ids `dictation_language.rs` stores. */
+export const DICTATION_LANGUAGE_IDS = [
+  "auto",
+  "en",
+  "hi+en",
+  "hi",
+  "es",
+  "fr",
+  "de",
+  "pt",
+  "it",
+  "nl",
+  "ru",
+  "uk",
+  "pl",
+  "tr",
+  "ja",
+  "ko",
+  "zh",
+] as const;
+export type DictationLanguageId = (typeof DICTATION_LANGUAGE_IDS)[number];
+
+export interface DictationLanguageDto {
+  /** False in Clipy Local, which has no Clipy cloud to dictate with. */
+  supported: boolean;
+  language: DictationLanguageId;
+  /** This computer's language tag (`en-IN`), or null when unreadable. */
+  device: string | null;
+}
+
+export function getDictationLanguage(): Promise<DictationLanguageDto> {
+  return invoke<DictationLanguageDto>("get_dictation_language");
+}
+
+export function setDictationLanguage(language: DictationLanguageId): Promise<DictationLanguageDto> {
+  return invoke<DictationLanguageDto>("set_dictation_language", { language });
+}
+
+export interface ClipyTranscriptionDto {
+  /** Official app on Mac, Windows and Linux. */
+  supported: boolean;
+  /** Recordings saved on this computer are transcribed by Clipy (beta). */
+  on: boolean;
+  /**
+   * Windows and Linux: why Clipy cloud is recommended on this PC. `lowEnd`
+   * is the hardware rule in `transcription_choice.rs` (under 7 GiB of memory
+   * or under 4 logical processors), where a local speech model is slow.
+   * Absent on the Mac and from older builds.
+   */
+  recommended?: ClipyRecommendationDto | null;
+}
+
+export interface ClipyRecommendationDto {
+  lowEnd: boolean;
+  /** Memory in whole GB, when the system reported it. */
+  memoryGb: number | null;
+  /** Logical processors, when the system reported them. */
+  logicalCpus: number | null;
+}
+
+export function getClipyTranscription(): Promise<ClipyTranscriptionDto> {
+  return invoke<ClipyTranscriptionDto>("get_clipy_transcription");
+}
+
+export function setClipyTranscription(on: boolean): Promise<ClipyTranscriptionDto> {
+  return invoke<ClipyTranscriptionDto>("set_clipy_transcription", { on });
 }
 
 export function downloadTranscriptionModel(model: string): Promise<void> {
@@ -1911,6 +2078,72 @@ export function clearClipboardHistory(): Promise<void> {
 
 export function hideClipboardHistory(): Promise<void> {
   return invoke<void>("hide_clipboard_history");
+}
+
+/** Settings → Advanced: which of Clipy's own windows recordings show. */
+export interface AdvancedSettingsDto {
+  enabled: boolean;
+  recordControls: boolean;
+  recordClipboard: boolean;
+  /** Live recorder numbers drawn into each take (`debug_overlay.rs`). */
+  debugOverlay: boolean;
+}
+
+export function getAdvancedSettings(): Promise<AdvancedSettingsDto> {
+  return invoke<AdvancedSettingsDto>("get_advanced_settings");
+}
+
+/** Refused while a recording is under way; applies from the next one. */
+export function setAdvancedSettings(settings: AdvancedSettingsDto): Promise<AdvancedSettingsDto> {
+  return invoke<AdvancedSettingsDto>("set_advanced_settings", { settings });
+}
+
+export function onAdvancedSettingsChanged(handler: (settings: AdvancedSettingsDto) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<AdvancedSettingsDto>("advanced-settings-changed", (event) => handler(event.payload));
+}
+
+/** Problems the debug overlay flags, as `debug_overlay::warnings` names them. */
+export type DebugOverlayWarning =
+  | "noFrames"
+  | "rejectedFrames"
+  | "micNotOpen"
+  | "micStalled"
+  | "uploadBackedUp"
+  | "uploadFailed";
+
+/** One update of the debug overlay (`debug_overlay::OverlayStats`), once a second. */
+export interface DebugOverlayStats {
+  version: string;
+  os: string;
+  recordingId: string;
+  elapsedMs: number;
+  paused: boolean;
+  mode: "instant" | "local";
+  source: "display" | "window" | "area" | "camera";
+  width: number;
+  height: number;
+  targetFps: number;
+  framesPerSec: number | null;
+  sourceFrames: number;
+  rejectedFrames: number;
+  lastFrameAgoMs: number | null;
+  mic: boolean;
+  micOpen: boolean;
+  micMuted: boolean;
+  micChunksPerSec: number | null;
+  systemAudio: boolean;
+  systemAudioChunksPerSec: number | null;
+  recordedBytes: number | null;
+  uploadedBytes: number | null;
+  backlogBytes: number | null;
+  upload: "none" | "ok" | "backpressure" | "failed";
+  memoryMb: number | null;
+  cpuPercent: number | null;
+  warnings: DebugOverlayWarning[];
+}
+
+export function onDebugOverlayStats(handler: (stats: DebugOverlayStats) => void): Promise<UnlistenFn> {
+  return listenIfAvailable<DebugOverlayStats>("debug-overlay:stats", (event) => handler(event.payload));
 }
 
 export function getClipboardHistoryEnabled(): Promise<boolean> {
@@ -2138,6 +2371,14 @@ export interface LocalRecordingDto {
   transcriptGaps: string[];
   frames: LocalFrameDto[];
   clickCount: number;
+  /** Stop sealed the video; until then it cannot be uploaded or saved. */
+  sealed?: boolean;
+  /** Size of the MP4, for upload progress. */
+  videoBytes?: number;
+  /** The Clipy link after Upload to Clipy (official app only). */
+  cloud?: LocalCloudCopyDto | null;
+  /** Being uploaded to Clipy right now, from any window. */
+  uploading?: boolean;
 }
 
 export function readLocalRecording(id: string): Promise<LocalRecordingDto> {
@@ -2191,6 +2432,50 @@ export interface LocalLibraryRowDto {
   /** A ready take whose transcript can be made again (see
    * `LocalRecordingProgressDto.transcript_retry`): offer Retry. */
   transcriptRetry?: boolean;
+  /** Size of the MP4, for upload progress. */
+  videoBytes?: number;
+  /** The Clipy link after Upload to Clipy (official app only). */
+  cloud?: LocalCloudCopyDto | null;
+  /** Being uploaded to Clipy right now, from any window. */
+  uploading?: boolean;
+}
+
+/** Where a Local recording lives on Clipy after Upload to Clipy (`cloud.json`). */
+export interface LocalCloudCopyDto {
+  publicId: string;
+  url: string;
+  uploadedAtMs: number;
+}
+
+/** Sent to every window when an Upload to Clipy ends. */
+export interface LocalRecordingUploadedDto {
+  id: string;
+  cloud: LocalCloudCopyDto | null;
+  error: string | null;
+}
+
+/**
+ * Sends a finished Local recording to the user's Clipy library and resolves
+ * with its link. The local copy stays as it is. A take uploaded before
+ * resolves at once with the link it already has.
+ */
+export function uploadLocalRecording(id: string): Promise<LocalCloudCopyDto> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<LocalCloudCopyDto>("upload_local_recording", { id });
+}
+
+export function cancelLocalRecordingUpload(id: string): Promise<void> {
+  if (LOCAL_EDITION) return Promise.resolve();
+  return invoke<void>("cancel_local_recording_upload", { id });
+}
+
+export function onLocalRecordingUploaded(
+  handler: (payload: LocalRecordingUploadedDto) => void,
+): Promise<UnlistenFn> {
+  if (LOCAL_EDITION) return Promise.resolve(() => {});
+  return listenIfAvailable<LocalRecordingUploadedDto>("local-recording-uploaded", (event) =>
+    handler(event.payload),
+  );
 }
 
 export interface SavedFileDto {
@@ -2200,6 +2485,19 @@ export interface SavedFileDto {
 
 export function listLocalLibrary(): Promise<LocalLibraryRowDto[]> {
   return invoke<LocalLibraryRowDto[]>("list_local_library");
+}
+
+/** A local recording whose title, whole transcript or key moments hold
+ * some words of the search: `words` are their positions in the query. */
+export interface LocalLibrarySearchHitDto {
+  id: string;
+  words: number[];
+}
+
+/** Searches every local recording's title, whole transcript and key moments
+ * for the words of `query` (`search_local_library`). */
+export function searchLocalLibrary(query: string): Promise<LocalLibrarySearchHitDto[]> {
+  return invoke<LocalLibrarySearchHitDto[]>("search_local_library", { query });
 }
 
 /** Opens (or focuses) the Local library window, on `id` when given. */
@@ -2215,6 +2513,41 @@ export function saveLocalRecordingVideo(id: string, name: string): Promise<Saved
 /** Export as ZIP…: `null` when the save dialog was cancelled. */
 export function exportLocalRecordingZip(id: string, name: string): Promise<SavedFileDto | null> {
   return invoke<SavedFileDto | null>("export_local_recording_zip", { id, name });
+}
+
+/** Document types Generate offers for a local recording (no Slack or email: both need a watch link). */
+export const LOCAL_DOC_TYPES = ["sop", "how_to_guide", "bug_report", "qa_steps", "pr_description", "code_doc"] as const;
+export type LocalDocType = (typeof LOCAL_DOC_TYPES)[number];
+
+export interface LocalDocumentDto {
+  docType: LocalDocType;
+  markdown: string;
+  /** Sanitized HTML; images keep their `frames/<name>.jpg` path, relative to the recording. */
+  html: string;
+  generatedAtMs: number;
+}
+
+/** Sends the transcript, moment captions and click labels to Clipy and saves the result beside the recording. */
+export function generateLocalDocument(id: string, docType: LocalDocType): Promise<LocalDocumentDto> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<LocalDocumentDto>("generate_local_document", { id, docType });
+}
+
+export function readLocalDocuments(id: string): Promise<LocalDocumentDto[]> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<LocalDocumentDto[]>("read_local_documents", { id });
+}
+
+/** Save as Word…: `null` when the save dialog was cancelled. */
+export function saveLocalDocumentDocx(id: string, docType: LocalDocType, name: string): Promise<SavedFileDto | null> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<SavedFileDto | null>("save_local_document_docx", { id, docType, name });
+}
+
+/** Opens the print dialog for this window; the page's print styles show only the document. */
+export function printLocalDocument(): Promise<void> {
+  if (LOCAL_EDITION) return cloudOnly();
+  return invoke<void>("print_local_document");
 }
 
 /** The library window was asked to show a recording while already open. */
@@ -2496,4 +2829,47 @@ export function onMeetingVoicesProgress(
     "meeting-voices-progress",
     (event) => handler(event.payload),
   );
+}
+
+// --- Where recordings are saved (`recordings_location.rs`) ---------------
+
+/** A drive offered for recordings. */
+export interface RecordingsVolumeDto {
+  /** "Local Disk (C:)", "Data (D:)", "Macintosh HD". */
+  name: string;
+  /** The drive or mount point. */
+  mount: string;
+  /** The folder picking this drive saves to; null for the drive that holds
+   *  Clipy's own folder (picking it goes back to the default). */
+  folder: string | null;
+  freeBytes: number;
+  totalBytes: number;
+  /** New recordings go to this drive now. */
+  current: boolean;
+  /** Holds Clipy's own folder. */
+  holdsDefault: boolean;
+}
+
+export interface RecordingsLocationDto {
+  /** The folder new recordings go to. */
+  path: string;
+  /** Clipy's own folder, not one the user chose. */
+  isDefault: boolean;
+  freeBytes: number | null;
+  /** What a recording needs free to start. */
+  needsBytes: number;
+  volumes: RecordingsVolumeDto[];
+}
+
+export function getRecordingsLocation(): Promise<RecordingsLocationDto> {
+  return invoke<RecordingsLocationDto>("get_recordings_location");
+}
+
+/** `null` goes back to Clipy's own folder. */
+export function setRecordingsLocation(path: string | null): Promise<RecordingsLocationDto> {
+  return invoke<RecordingsLocationDto>("set_recordings_location", { path });
+}
+
+export function openRecordingsLocation(): Promise<void> {
+  return invoke<void>("open_recordings_location");
 }

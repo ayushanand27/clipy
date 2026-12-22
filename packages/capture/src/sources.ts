@@ -208,7 +208,8 @@ export async function defaultSinkMonitor(run: Runner = realRunner, env: NodeJS.P
     return sinkFromDirect.endsWith(".monitor") ? sinkFromDirect : `${sinkFromDirect}.monitor`;
   }
   // PulseAudio < 14 has no `get-default-sink` subcommand; fall back to `pactl info`.
-  const info = await run("pactl", ["info"], env);
+  // Its labels are translated ("Standard-Ziel:" in German), so ask for the C locale.
+  const info = await run("pactl", ["info"], { ...env, LC_ALL: "C" });
   if (info.status !== 0) return null;
   const m = /^Default Sink:[ \t]*(.+)$/m.exec(info.stdout);
   const sinkFromInfo = m ? m[1].trim() : "";
@@ -240,7 +241,8 @@ export function parseAvfoundationDevices(text: string): AvfoundationDevices {
     else if (/AVFoundation audio devices/i.test(line)) section = "audio";
     else if (section) {
       const m = /\]\s*\[(\d+)\]\s+(.+?)\s*$/.exec(line);
-      if (m) out[section].push({ index: Number(m[1]), name: m[2] });
+      // FFmpeg 9.1 appends "[uid:...]" and "[serial:...]" tags after the name.
+      if (m) out[section].push({ index: Number(m[1]), name: m[2].replace(/(?:\s+\[(?:uid|serial):[^\]]*\])+$/, "") });
     }
   }
   return out;

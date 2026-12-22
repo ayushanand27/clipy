@@ -109,6 +109,17 @@ describe("presets", () => {
     expect(presetProvider("custom", undefined, "m", "http://box:8080/v1")).toEqual({ baseUrl: "http://box:8080/v1", model: "m" });
   });
 
+  it("ignores inherited Object.prototype properties in presetProvider", () => {
+    for (const preset of ["constructor", "toString", "__proto__"]) {
+      expect(errorOf(() => presetProvider(preset as ModelPreset, "k", "m", "https://example.com/v1")).message).toMatch(
+        new RegExp(`Unknown model provider "${preset}"`),
+      );
+      expect(errorOf(() => presetProvider(preset as ModelPreset)).message).toMatch(
+        new RegExp(`Unknown model provider "${preset}"`),
+      );
+    }
+  });
+
   it("reports a missing Ollama model from the file with the file's path", () => {
     writeConfig({ model: { preset: "ollama" } });
     const error = errorOf(() => loadConfig(env));
@@ -381,6 +392,22 @@ describe("transcription presets", () => {
     expect(errorOf(() => loadConfig({ ...env, CLIPY_TRANSCRIBE_MODEL: "huge" })).message).toMatch(/english-fast, multilingual/);
   });
 
+  it("loads a Speechmatics key and model from the environment or a saved setting", () => {
+    const transcription = { kind: "speechmatics", apiKey: "sm-test", model: "enhanced" } as const;
+    expect(
+      loadConfig({ ...env, CLIPY_TRANSCRIBE: "speechmatics", CLIPY_TRANSCRIBE_API_KEY: "sm-test", CLIPY_TRANSCRIBE_MODEL: "enhanced" }).transcription,
+    ).toEqual(transcription);
+    saveConfig({ transcription }, env);
+    expect(loadConfig(env).transcription).toEqual(transcription);
+  });
+
+  it("requires a Speechmatics key and does not reuse another provider's", () => {
+    saveConfig({ transcription: { kind: "revai", apiKey: "rev-key", model: "machine" } }, env);
+    const settings = { ...env, CLIPY_TRANSCRIBE: "speechmatics" };
+    expect(errorOf(() => loadConfig(settings)).message).toMatch(/speechmatics needs an API key.*CLIPY_TRANSCRIBE_API_KEY/);
+    expect(loadConfig({ ...settings, CLIPY_TRANSCRIBE_API_KEY: "sm-test" }).transcription).toEqual({ kind: "speechmatics", apiKey: "sm-test" });
+  });
+
   it("accepts revai in config.json", () => {
     saveConfig({ transcription: { kind: "revai", apiKey: "rev-file-key" } }, env);
     expect(loadConfig(env).transcription).toEqual({ kind: "revai", apiKey: "rev-file-key" });
@@ -563,6 +590,7 @@ describe("transcription.language", () => {
     { kind: "elevenlabs", apiKey: "k" },
     { kind: "gemini", apiKey: "k" },
     { kind: "revai", apiKey: "k" },
+    { kind: "speechmatics", apiKey: "k" },
   ];
 
   it.each(engines)("round-trips a language for $kind and lets the environment override it", (engine) => {
@@ -792,6 +820,32 @@ describe("UTF-8 BOM config files", () => {
     expect(error.message).toContain(
       "not valid JSON at line 1, column 15",
     );
+  });
+});
+
+describe("UTF-16 config files", () => {
+  /** How Windows PowerShell 5.1 saves `'{...}' > config.json`: UTF-16 LE with a byte order mark. */
+  function writeUtf16(text: string) {
+    writeConfig("");
+    writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
+  }
+
+  it("loads a config file saved as UTF-16 LE", () => {
+    writeUtf16('{"transcription":{"kind":"none"}}\r\n');
+
+    expect(loadConfig(env).transcription).toEqual({ kind: "none" });
+  });
+
+  it("rewrites a UTF-16 config as UTF-8 and keeps existing settings", () => {
+    writeUtf16('{"transcription":{"kind":"none"},"futureSetting":{"a":1}}');
+
+    saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
+
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      version: 1,
+      transcription: { kind: "local", model: "multilingual" },
+      futureSetting: { a: 1 },
+    });
   });
 });
 

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { useFormatter, useTranslations } from "use-intl";
-import { deviceName, isWindows } from "../lib/platform";
+import { byPlatform, deviceName, isWindows } from "../lib/platform";
+import { localRecordingSize } from "../lib/byteSize";
 import { LOCAL_EDITION } from "../lib/edition";
-import { onLocalRecordingRenamed, renameLocalRecording } from "../lib/bridge";
+import { onLocalRecordingRenamed, renameLocalRecording, type LocalCloudCopyDto } from "../lib/bridge";
+import { UploadToClipy } from "./UploadToClipy";
 
 type LocalRecording = {
   id: string;
@@ -20,6 +22,10 @@ type LocalRecording = {
   title?: string | null;
   /** Ready, but its transcript can be made again now: offer Retry. */
   transcript_retry?: boolean;
+  /** Where it lives on Clipy after Upload to Clipy. Official app only. */
+  cloud?: LocalCloudCopyDto | null;
+  /** Being uploaded to Clipy right now. Official app only. */
+  uploading?: boolean;
 };
 
 /** `list_local_recordings`: `retention_days` is 0 when nothing expires. */
@@ -33,9 +39,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 type LocalT = ReturnType<typeof useTranslations<"desktop.local">>;
 
 export function formatBytes(t: LocalT, bytes: number): string {
-  if (bytes >= 1e9) return t("size.gb", { size: (bytes / 1e9).toFixed(1) });
-  if (bytes >= 1e6) return t("size.mb", { size: Math.round(bytes / 1e6) });
-  return t("size.kb", { size: Math.max(1, Math.round(bytes / 1e3)) });
+  const { unit, size } = localRecordingSize(bytes);
+  if (unit === "GB") return t("size.gb", { size });
+  if (unit === "MB") return t("size.mb", { size });
+  return t("size.kb", { size });
 }
 
 // Days rather than a date: the question a viewer has is "how long have I got",
@@ -268,9 +275,10 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
         <div className="mt-2 flex flex-wrap items-center gap-3">
           {row.arec_path && <button type="button" className="rounded-sm bg-row-hover px-2 py-1 font-semibold text-ink-text" onClick={() => void copyPath(row.arec_path!)}>{copiedPath === row.arec_path ? t("pathCopied") : t("copyArecPath")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void openInLibrary(row)}>{t("open")}</button>
-          <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{isWindows ? t("showInExplorer") : t("showInFinder")}</button>
+          {row.stage === "ready" && signedIn && <UploadToClipy id={row.id} cloud={row.cloud} uploading={row.uploading} variant="link" />}
+          <button type="button" className="text-flash-600" onClick={() => void action("open_local_recording", row)}>{t(byPlatform({ mac: "showInFinder", windows: "showInExplorer", linux: "showInFolder" }))}</button>
           {canRename && !isRenaming && <button type="button" data-focus-key={`${row.id}:rename`} className="text-flash-600" onClick={() => startRename(row)}>{t("rename")}</button>}
-          {(row.stage === "failed" || row.transcript_retry) && (LOCAL_EDITION || signedIn) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}
+          {(row.stage === "failed" || row.transcript_retry) && <button type="button" className="text-flash-600" onClick={() => void action("retry_local_recording", row)}>{t("retry")}</button>}
           <button type="button" className="text-flash-600" onClick={() => void setKept(row)}>{row.kept ? t("stopKeeping") : t("keep")}</button>
           {confirmingId === row.id
             ? (<><button type="button" data-focus-key={`${row.id}:trash`} className="font-semibold text-flash-600" onClick={() => void remove(row)}>{t("moveToTrash")}</button>
@@ -300,7 +308,7 @@ export default function LocalModePanel({ signedIn, listAll = false, onRetentionD
       {!LOCAL_EDITION && !signedIn && <button type="button" onClick={() => void signIn()} disabled={busy}
         className="text-flash-600 disabled:opacity-40">{busy ? t("openingSignIn") : t("signInToRecord")}</button>}
       {error && <p role="alert" className="text-flash-600">{error}</p>}
-      {listAll && signedIn && loaded && !readError && recordings.length === 0 && (
+      {listAll && loaded && !readError && recordings.length === 0 && (
         <p className="px-1 py-6 text-center text-[13px] text-ink-secondary">{t("empty")}</p>
       )}
       {recordings.length > 0 && <p className="text-ink-secondary">{retentionDays === 0

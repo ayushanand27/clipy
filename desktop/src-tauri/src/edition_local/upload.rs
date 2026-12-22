@@ -56,4 +56,18 @@ impl StreamingUploader {
     ) -> Result<UploaderHandle> {
         bail!("Clipy Local does not upload recordings")
     }
+
+    /// Same signature as the official uploader's finished-file path; always
+    /// refuses.
+    pub async fn start_finished_file<R: Runtime>(
+        _app: &AppHandle<R>,
+        _api_base: String,
+        _bearer: String,
+        _recording_id: RecordingId,
+        _file_path: PathBuf,
+        _recording_name: Option<String>,
+        _cleanup_local_on_complete: bool,
+    ) -> Result<UploaderHandle> {
+        bail!("Clipy Local does not upload recordings")
+    }
 }

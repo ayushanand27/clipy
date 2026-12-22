@@ -1,8 +1,10 @@
 //! Deepgram pre-recorded `/v1/listen`, with utterances for segment boundaries.
+//! Also Clipy's hosted transcription, which serves the same `/v1/listen`
+//! with the signed-in Clipy token and runs Deepgram on Clipy's key.
 
 use serde::Deserialize;
 
-use super::http::{client, request_json_retrying, upload_body};
+use super::http::{client, request_json_retrying, request_json_retrying_clipy, upload_body};
 use super::{engine_name, AudioInput};
 use crate::chunking::{group_words_for_language, to_timeline_within, RelativeSegment, TimedWord};
 use crate::error::{ProviderError, Result};
@@ -76,8 +78,80 @@ pub(crate) fn transcribe(
             .header("Content-Type", "audio/wav")
             .body(upload_body(input.wav(), input.cancel)))
     })?;
+    parse(raw, input, PROVIDER, engine_name(PROVIDER, Some(model)))
+}
+
+/// Clipy's proxy forwards at most 50 keyterms of at most 100 characters
+/// (`lib/stt/deepgramProxy.ts`); duplicates and blanks are dropped first.
+const CLIPY_MAX_KEYTERMS: usize = 50;
+const CLIPY_MAX_KEYTERM_CHARS: usize = 100;
+
+fn clipy_keyterms(words: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for word in words {
+        let term = word.trim();
+        if term.is_empty()
+            || term.chars().count() > CLIPY_MAX_KEYTERM_CHARS
+            || out.iter().any(|seen| seen.eq_ignore_ascii_case(term))
+        {
+            continue;
+        }
+        out.push(term);
+        if out.len() == CLIPY_MAX_KEYTERMS {
+            break;
+        }
+    }
+    out
+}
+
+/// Clipy's hosted transcription: `base_url` is Clipy's API base (for
+/// example `https://clipy.online`), `token` the signed-in Clipy token. Clipy
+/// picks the model; its error messages are shown as they are.
+pub(crate) fn transcribe_clipy(
+    input: &AudioInput,
+    token: &str,
+    base_url: &str,
+    keyterms: &[String],
+) -> Result<Transcript> {
+    let url = join_url(base_url, "api/stt/v1/listen");
+    let mut query: Vec<(&str, &str)> = vec![
+        ("smart_format", "true"),
+        ("punctuate", "true"),
+        ("utterances", "true"),
+        ("detect_language", "true"),
+    ];
+    query.extend(
+        clipy_keyterms(keyterms)
+            .into_iter()
+            .map(|term| ("keyterm", term)),
+    );
+    let http = client()?;
+    let raw = request_json_retrying_clipy(input.cancel, || {
+        Ok(http
+            .post(&url)
+            .query(&query)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "audio/wav")
+            .body(upload_body(input.wav(), input.cancel)))
+    })?;
+    parse(
+        raw,
+        input,
+        CLIPY_PROVIDER,
+        engine_name(CLIPY_PROVIDER, Some(PROVIDER)),
+    )
+}
+
+const CLIPY_PROVIDER: &str = "Clipy";
+
+fn parse(
+    raw: serde_json::Value,
+    input: &AudioInput,
+    provider: &str,
+    engine: String,
+) -> Result<Transcript> {
     let parsed: Answer = serde_json::from_value(raw)
-        .map_err(|_| ProviderError::new(PROVIDER, Some(200), Some("unexpected answer shape")))?;
+        .map_err(|_| ProviderError::new(provider, Some(200), Some("unexpected answer shape")))?;
     let channel = parsed.results.channels.and_then(|c| c.into_iter().next());
     // Deepgram's detected_language is already a bare ISO 639-1 code in
     // practice, but normalize it the same way every other provider's value
@@ -114,7 +188,7 @@ pub(crate) fn transcribe(
     };
     Ok(Transcript {
         segments: to_timeline_within(segments, input.duration_sec()),
-        engine: engine_name(PROVIDER, Some(model)),
+        engine,
         language,
         gaps: Vec::new(),
     })

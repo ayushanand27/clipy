@@ -11,7 +11,9 @@
 //! Pure std plus the `zip` crate, so it is tested without Tauri.
 
 use anyhow::{bail, Context, Result};
+use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +24,13 @@ const MAX_STEM_CHARS: usize = 80;
 /// Files that only mean something to Clipy on this machine: markers for
 /// retention and who started the take. Leaving them out keeps an imported
 /// copy from inheriting "kept" or "agent take" by accident.
-const INTERNAL_FILES: [&str; 4] = ["keep", super::AGENT_TAKE, super::TALK_TAKE, ".DS_Store"];
+const INTERNAL_FILES: [&str; 5] = [
+    "keep",
+    super::AGENT_TAKE,
+    super::TALK_TAKE,
+    "cloud.json",
+    ".DS_Store",
+];
 
 /// Turns a suggested name (a title and a date from the page) into a stem
 /// that is safe on macOS and Windows: no path separators, no characters
@@ -82,16 +90,35 @@ pub fn with_extension(path: PathBuf, extension: &str) -> PathBuf {
     }
 }
 
+/// The longest file name every file system Clipy saves to accepts: 255 bytes
+/// on APFS and ext4, 255 UTF-16 units on NTFS (never more than the bytes).
+const MAX_NAME_BYTES: usize = 255;
+
+const PARTIAL_SUFFIX: &str = ".clipy-partial";
+
 /// Written beside the destination, then renamed over it, so a crash or a
 /// full disk never leaves a half-written file under the name the user chose
 /// (and a sync client never uploads one).
+///
+/// A name already close to the limit cannot take the suffix, so it is cut
+/// short at a character boundary and a hash of the full name keeps two long
+/// names that start alike from sharing one partial file.
 fn partial_path(dest: &Path) -> PathBuf {
-    let mut name = dest
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(".clipy-partial");
-    dest.with_file_name(name)
+    let original = dest.file_name().unwrap_or_default();
+    let mut name = original.to_os_string();
+    name.push(PARTIAL_SUFFIX);
+    if name.len() <= MAX_NAME_BYTES {
+        return dest.with_file_name(name);
+    }
+    let mut hasher = DefaultHasher::new();
+    original.as_encoded_bytes().hash(&mut hasher);
+    let tag = format!(".{:016x}{PARTIAL_SUFFIX}", hasher.finish());
+    let lossy = original.to_string_lossy();
+    let mut keep = (MAX_NAME_BYTES - tag.len()).min(lossy.len());
+    while !lossy.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    dest.with_file_name(format!("{}{tag}", &lossy[..keep]))
 }
 
 fn finish(partial: &Path, dest: &Path) -> Result<()> {
@@ -297,6 +324,107 @@ mod tests {
     }
 
     #[test]
+    fn partial_names_stay_within_the_file_name_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let short = dir.path().join("Login bug.mp4");
+        assert_eq!(
+            partial_path(&short),
+            dir.path().join("Login bug.mp4.clipy-partial")
+        );
+        let long_a = dir.path().join(format!("{}a.mp4", "界".repeat(83)));
+        let long_b = dir.path().join(format!("{}b.mp4", "界".repeat(83)));
+        let (a, b) = (partial_path(&long_a), partial_path(&long_b));
+        assert_ne!(a, b);
+        for partial in [&a, &b] {
+            assert_eq!(partial.parent(), Some(dir.path()));
+            let name = partial.file_name().unwrap().to_str().unwrap();
+            assert!(name.len() <= MAX_NAME_BYTES, "{} bytes", name.len());
+            assert!(name.ends_with(PARTIAL_SUFFIX));
+            assert!(name.starts_with("界界界"));
+        }
+        assert_eq!(partial_path(&long_a), a);
+    }
+
+    #[test]
+    fn valid_long_video_names_can_replace_an_existing_destination() {
+        for stem in [file_stem(&"界".repeat(80), "x"), "界".repeat(83)] {
+            let dir = sample();
+            let src = dir.path().join("take/recording.mp4");
+            let dest = dir.path().join(format!("{stem}.mp4"));
+            std::fs::write(&dest, b"previous export").unwrap();
+            assert_eq!(copy_file(&src, &dest).unwrap(), 4096);
+            assert_eq!(std::fs::read(&src).unwrap(), vec![7u8; 4096]);
+            assert_eq!(std::fs::read(&dest).unwrap(), vec![7u8; 4096]);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn valid_long_zip_names_can_replace_an_existing_destination() {
+        for stem in [file_stem(&"界".repeat(80), "x"), "界".repeat(83)] {
+            let dir = sample();
+            let take = dir.path().join("take");
+            let dest = dir.path().join(format!("{stem}.zip"));
+            std::fs::write(&dest, b"previous export").unwrap();
+            write_zip(&take, &dest, "Take").unwrap();
+            let mut archive = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
+            assert_eq!(archive.len(), 3);
+            for (name, expected) in [
+                ("Take/recording.mp4", vec![7u8; 4096]),
+                ("Take/recording.arec", b"# AREC".to_vec()),
+                ("Take/frames/frame-001.jpg", b"jpg".to_vec()),
+            ] {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut archive.by_name(name).unwrap(), &mut bytes)
+                    .unwrap();
+                assert_eq!(bytes, expected);
+            }
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_video_preserves_source_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = sample();
+        let src = dir.path().join("take/recording.mp4");
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let dest = dir.path().join("saved.mp4");
+        copy_file(&src, &dest).unwrap();
+        assert_eq!(
+            std::fs::metadata(dest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_partial_file() {
+        for zip in [false, true] {
+            let dir = sample();
+            let take = dir.path().join("take");
+            let dest = dir.path().join("existing");
+            std::fs::create_dir(&dest).unwrap();
+            std::fs::write(dest.join("keep"), b"previous contents").unwrap();
+            let result = if zip {
+                write_zip(&take, &dest, "Take")
+            } else {
+                copy_file(&take.join("recording.mp4"), &dest)
+            };
+            assert!(result.is_err());
+            assert_eq!(
+                std::fs::read(dest.join("keep")).unwrap(),
+                b"previous contents"
+            );
+            assert_eq!(
+                std::fs::read(take.join("recording.mp4")).unwrap(),
+                vec![7u8; 4096]
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
     fn a_zip_is_never_written_inside_the_recording() {
         let dir = sample();
         let take = dir.path().join("take");
@@ -312,5 +440,7 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), vec![7u8; 4096]);
         assert!(copy_file(&take.join("recording.mp4"), &take.join("recording.mp4")).is_err());
         assert!(copy_file(&take.join("missing.mp4"), &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), vec![7u8; 4096]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

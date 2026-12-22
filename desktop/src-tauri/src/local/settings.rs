@@ -10,6 +10,9 @@
 //! download or removing the model turns it off for good; Download in
 //! Settings turns it back on.
 //!
+//! Linux uses the same downloads, but only when the user asks for a model in
+//! Settings: nothing downloads by itself at launch or for a take.
+//!
 //! Built only without the `cloud` feature. The validation and the shapes are
 //! in `clipy_local_edition::settings`, tested there; this file is the I/O:
 //! the preset, model names and base URL go to `settings.json` under
@@ -54,6 +57,28 @@ pub(crate) fn load_settings<R: Runtime>(app: &AppHandle<R>) -> StoredSettings {
         .ok()
         .and_then(|store| store.get(STORE_KEY));
     StoredSettings::from_value(value.as_ref(), PLATFORM)
+}
+
+/// Linux Dictate (`talk.rs`): the model Clipy Local's transcription
+/// settings use, when they are set to a model on this computer and it is
+/// installed. `None` for a provider (dictated words never leave the
+/// computer), for Off, for a model not downloaded, and in the official app.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_dictation_model<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Option<clipy_local_stt::LocalModelId> {
+    if crate::edition::CLOUD {
+        return None;
+    }
+    match transcription_plan(&load_settings(app)) {
+        TranscriptionPlan::Local(model) => {
+            let model = model.to_stt();
+            clipy_local_stt::model_status(model, None)
+                .installed
+                .then_some(model)
+        }
+        _ => None,
+    }
 }
 
 fn key_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
@@ -104,6 +129,46 @@ pub fn save_local_settings(
         .map_err(|_| "Could not save the settings file.".to_string())?;
     Ok(to_dto(&next, &next_keys))
 }
+
+/// Whether the official app offers Clipy transcription here.
+
+/// `settings.json` key, Mac: whether this install started on Clipy cloud.
+/// Written once, the first time the choice is read: true while setup has not
+/// been finished (a new install), false for an install that finished setup
+/// before the cloud-first rule.
+
+/// Windows and Linux: a speech model the user picked. Their built-in choice
+/// ("Clipy (online)") is stored by default and is no choice against Clipy
+/// cloud.
+
+/// What the unset "Transcribe with" choice depends on.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct CloudDefault {
+    /// This install starts on Clipy cloud (every PC, a new Mac).
+    starts_on_cloud: bool,
+    signed_in: bool,
+    /// The user picked an engine on the computer themselves.
+    picked_by_user: bool,
+    /// A downloaded model is installed and in use (the automatic download's
+    /// included).
+    model_in_use: bool,
+    /// Stay on Clipy cloud once the model is in, with the model as the
+    /// fallback (a low-end PC).
+    keeps_cloud: bool,
+}
+
+/// The unset "Transcribe with" choice: Clipy cloud while starting out and
+/// signed in, until the downloaded model is in use, unless the user picked
+/// an engine themselves.
+#[allow(dead_code)]
+fn clipy_by_default(d: CloudDefault) -> bool {
+    d.starts_on_cloud && d.signed_in && !d.picked_by_user && (!d.model_in_use || d.keeps_cloud)
+}
+
+/// Why "Transcribe with" recommends Clipy cloud here, for Settings: on a PC
+/// it is the default, and a low-end one gets its memory and processor count
+/// named.
 
 #[tauri::command]
 pub fn local_model_status() -> Vec<LocalModelStatusDto> {
@@ -280,8 +345,9 @@ pub(crate) fn kick_model_download<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// Model downloads on Windows, through `clipy_local_stt::download_model`.
-#[cfg(target_os = "windows")]
+/// Model downloads on Windows and Linux, through
+/// `clipy_local_stt::download_model`.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod downloads {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -451,8 +517,8 @@ mod downloads {
 }
 
 /// The Mac transcribes with Apple Speech and downloads no model; the
-/// WebView shows the model rows on Windows only.
-#[cfg(not(target_os = "windows"))]
+/// WebView shows the model rows on Windows and Linux only.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod downloads {
     use clipy_local_edition::settings::LocalModelId;
     use tauri::{AppHandle, Runtime};
@@ -482,9 +548,50 @@ mod downloads {
         _app: AppHandle<R>,
         _model: LocalModelId,
     ) -> Result<(), String> {
-        if cfg!(target_os = "linux") {
-            return Err(crate::unsupported_on_this_platform("Model download"));
-        }
         Err("This Mac transcribes on the device with Apple Speech, so there is no model to download.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clipy_by_default, CloudDefault};
+
+    /// Someone starting out, signed in, before the model downloaded.
+    const STARTING: CloudDefault = CloudDefault {
+        starts_on_cloud: true,
+        signed_in: true,
+        picked_by_user: false,
+        model_in_use: false,
+        keeps_cloud: false,
+    };
+
+    #[test]
+    fn someone_starting_out_uses_clipy_cloud_until_the_model_is_in() {
+        assert!(clipy_by_default(STARTING));
+        // The automatic download finished: the model takes over.
+        assert!(!clipy_by_default(CloudDefault { model_in_use: true, ..STARTING }));
+        // A low-end PC stays on Clipy cloud, the model as its fallback.
+        assert!(clipy_by_default(CloudDefault {
+            model_in_use: true,
+            keeps_cloud: true,
+            ..STARTING
+        }));
+    }
+
+    #[test]
+    fn a_choice_the_user_made_is_kept() {
+        assert!(!clipy_by_default(CloudDefault { picked_by_user: true, ..STARTING }));
+        assert!(!clipy_by_default(CloudDefault {
+            picked_by_user: true,
+            model_in_use: true,
+            keeps_cloud: true,
+            ..STARTING
+        }));
+    }
+
+    #[test]
+    fn signed_out_or_an_older_mac_never_defaults_to_the_cloud() {
+        assert!(!clipy_by_default(CloudDefault { signed_in: false, ..STARTING }));
+        assert!(!clipy_by_default(CloudDefault { starts_on_cloud: false, ..STARTING }));
     }
 }

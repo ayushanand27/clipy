@@ -36,6 +36,11 @@
 //! unknown: the pop-up shows when the clipboard or the keystroke failed,
 //! when Clipy was in front, or when the window in front changed.
 //!
+//! Linux (X11): the same pop-up and rules as Windows. The paste is Ctrl+V
+//! (Ctrl+Shift+V in a terminal) sent with XTest to the focused window, and
+//! there is no field check yet (that would need AT-SPI). `lib.rs` registers
+//! the three commands below for Linux too, so the pop-up can read its text.
+//!
 //! Threading: the Accessibility read runs on a blocking worker and only ever
 //! queries a foreign pid (checked before and after), never Clipy's own UI:
 //! background threads never touch Clipy's own windows through AppKit or AX.
@@ -202,11 +207,13 @@ pub(crate) fn corner_position(
     (left, top)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+// Talk delivers through it on Linux too.
+#[cfg_attr(target_os = "linux", allow(unused_imports))]
 pub(crate) use mac::deliver;
 
 /// What the pop-up shows, read by its window when it opens.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[tauri::command]
 pub fn get_paste_fallback() -> Option<mac::PasteFallbackDto> {
     mac::current()
@@ -214,13 +221,13 @@ pub fn get_paste_fallback() -> Option<mac::PasteFallbackDto> {
 
 /// Copy: the text goes on the clipboard again (it may be gone, or never got
 /// there), then the pop-up closes.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[tauri::command]
 pub fn copy_paste_fallback(app: tauri::AppHandle) -> Result<(), String> {
     mac::copy(&app)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[tauri::command]
 pub fn close_paste_fallback(app: tauri::AppHandle) {
     mac::close(&app)
@@ -228,7 +235,7 @@ pub fn close_paste_fallback(app: tauri::AppHandle) {
 
 /// The pop-up and the paste. Named for where it started; macOS and
 /// Windows share it, and only the Accessibility read is macOS's.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod mac {
     use super::*;
     use crate::clipboard_history::PasteTarget;
@@ -295,8 +302,9 @@ mod mac {
             }
             _ => FieldCheck::Unknown,
         };
-        // No field check on Windows yet (it would need UI Automation).
-        #[cfg(target_os = "windows")]
+        // No field check on Windows yet (it would need UI Automation), nor
+        // on Linux (AT-SPI).
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         let field = FieldCheck::Unknown;
         let signals = PasteSignals {
             clipboard_written: report.clipboard_written,
@@ -307,6 +315,16 @@ mod mac {
             field,
         };
         if let Some(reason) = decide(&signals) {
+            // Nothing keeps the pop-up out of a Linux recording, so during a
+            // take a notification without the words stands in for it.
+            #[cfg(target_os = "linux")]
+            if crate::clipboard_history::take_under_way(app) {
+                tracing::info!(
+                    "talk paste may not have landed ({reason:?}); a take is under way, so no copy pop-up"
+                );
+                notify_while_recording(app, report.clipboard_written);
+                return report.keystroke_sent;
+            }
             tracing::info!(
                 "talk paste may not have landed ({reason:?}); showing the copy pop-up ({} chars)",
                 text.chars().count()
@@ -322,17 +340,34 @@ mod mac {
         report.keystroke_sent
     }
 
+    #[cfg(target_os = "linux")]
+    fn notify_while_recording(app: &AppHandle, copied: bool) {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title(crate::i18n::t("notifications.talkTitle"))
+            .body(crate::i18n::t(if copied {
+                "notifications.talkCopiedWhileRecording"
+            } else {
+                "notifications.talkKeptWhileRecording"
+            }))
+            .show();
+    }
+
     fn notify_copied_only(app: &AppHandle) {
         use tauri_plugin_notification::NotificationExt;
         let _ = app
             .notification()
             .builder()
             .title(crate::i18n::t("notifications.talkTitle"))
-            .body(crate::i18n::t(if cfg!(target_os = "windows") {
-                "notifications.talkCopiedOnlyWindows"
-            } else {
-                "notifications.talkCopiedOnly"
-            }))
+            .body(crate::i18n::t(
+                if cfg!(any(target_os = "windows", target_os = "linux")) {
+                    "notifications.talkCopiedOnlyWindows"
+                } else {
+                    "notifications.talkCopiedOnly"
+                },
+            ))
             .show();
     }
 
@@ -349,7 +384,9 @@ mod mac {
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        // Windows draws an undecorated window's shadow as a square
+        // 1px frame around the rounded card.
+        .shadow(!cfg!(target_os = "windows"))
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false);
@@ -375,6 +412,10 @@ mod mac {
             }
             #[cfg(target_os = "windows")]
             crate::commands::exclude_window_from_capture(&sharing_window);
+            // Linux has no per-window capture exclusion: the pop-up is not
+            // shown during a take instead (`clipboard_history::take_under_way`).
+            #[cfg(target_os = "linux")]
+            let _ = &sharing_window;
             Ok(())
         })?;
         Ok(window)
@@ -463,6 +504,12 @@ mod mac {
                 return;
             };
             if !window.is_visible().unwrap_or(false) {
+                return;
+            }
+            // A take starting while it is up: gone before capture begins.
+            #[cfg(target_os = "linux")]
+            if crate::clipboard_history::take_under_way(&app) {
+                hide(&app, false);
                 return;
             }
             let hovered = pointer_over(&app, &window);

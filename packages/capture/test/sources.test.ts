@@ -44,6 +44,19 @@ const AVFOUNDATION = `[AVFoundation indev @ 0x7fb8a2c04a40] AVFoundation video d
 : Input/output error
 `;
 
+// FFmpeg 9.1 output containing UID and serial tags
+const AVFOUNDATION_FFMPEG_9_1 = `[AVFoundation indev @ 0x145e13c90] AVFoundation video devices:
+[AVFoundation indev @ 0x145e13c90] [0] MacBook Air Camera  [uid:6C707041-05AC-0010-000C-000000000001]
+[AVFoundation indev @ 0x145e13c90] [1] MacBook Air Desk View Camera  [uid:6C707041-05AC-0010-000C-000000000002]
+[AVFoundation indev @ 0x145e13c90] [2] Capture screen 0
+[AVFoundation indev @ 0x145e13c90] AVFoundation audio devices:
+[AVFoundation indev @ 0x145e13c90] [0] Jane’s AirPods Pro  [uid:A4-C3-F0-12-34-56:input]
+[AVFoundation indev @ 0x145e13c90] [1] Jane’s AirPods  [uid:A4-C3-F0-65-43-21:input]
+[AVFoundation indev @ 0x145e13c90] [2] MacBook Air Microphone  [uid:BuiltInMicrophoneDevice]
+[AVFoundation indev @ 0x145e13c90] [3] Yeti Stereo Microphone  [uid:AppleUSBAudioEngine:Blue Microphones:Yeti Stereo Microphone:REV8_12345:2] [serial:REV8_12345]
+[in#0 @ 0x145e13680] Error opening input: Input/output error
+`;
+
 const DSHOW_NEW = `[dshow @ 0000020b8f6f5a40] "Integrated Camera" (video)
 [dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_04f2"
 [dshow @ 0000020b8f6f5a40] "Microphone Array (Realtek(R) Audio)" (audio)
@@ -177,6 +190,34 @@ describe("macOS parsers", () => {
       { index: 3, name: "Capture screen 1", screen: 1 },
     ]);
   });
+
+  it("removes FFmpeg 9.1 UID and serial tags from device names", () => {
+    const devices = parseAvfoundationDevices(AVFOUNDATION_FFMPEG_9_1);
+
+    expect(devices.video.map((d) => d.name)).toEqual([
+      "MacBook Air Camera",
+      "MacBook Air Desk View Camera",
+      "Capture screen 0",
+    ]);
+
+    expect(devices.audio).toEqual([
+      { index: 0, name: "Jane’s AirPods Pro" },
+      { index: 1, name: "Jane’s AirPods" },
+      { index: 2, name: "MacBook Air Microphone" },
+      { index: 3, name: "Yeti Stereo Microphone" },
+    ]);
+  });
+
+  it("preserves brackets that are part of a device name", () => {
+    const output = [
+      "[AVFoundation indev @ 0x1] AVFoundation audio devices:",
+      "[AVFoundation indev @ 0x1] [0] Mic [Studio]  [uid:X]",
+    ].join("\n");
+
+    expect(parseAvfoundationDevices(output).audio).toEqual([
+      { index: 0, name: "Mic [Studio]" },
+    ]);
+  });
 });
 
 describe("pickAvfoundationMicrophone", () => {
@@ -197,6 +238,13 @@ describe("pickAvfoundationMicrophone", () => {
   it("matches a name exactly, ignoring case, then as part of a name", () => {
     expect(pickAvfoundationMicrophone("macbook pro microphone", audio)).toBe("1");
     expect(pickAvfoundationMicrophone("iPhone", audio)).toBe("0");
+  });
+
+  it("selects the exact AirPods microphone instead of AirPods Pro", () => {
+    const audio = parseAvfoundationDevices(AVFOUNDATION_FFMPEG_9_1).audio;
+
+    expect(pickAvfoundationMicrophone("Jane’s AirPods", audio)).toBe("1");
+    expect(pickAvfoundationMicrophone("Jane’s AirPods Pro", audio)).toBe("0");
   });
 
   it("falls back to part of a name for a number that is not a listed index", () => {
@@ -448,6 +496,25 @@ describe("listMicrophones", () => {
     expect(mics).toEqual(["MacBook Pro Microphone", "ZoomAudioDevice"]);
   });
 
+  it("lists clean microphone names with FFmpeg 9.1", async () => {
+    const mics = await listMicrophones("darwin", {
+      env,
+      run: fakeRunner({
+        ffmpeg: {
+          status: 1,
+          stderr: AVFOUNDATION_FFMPEG_9_1,
+        },
+      }),
+    });
+
+    expect(mics).toEqual([
+      "Jane’s AirPods Pro",
+      "Jane’s AirPods",
+      "MacBook Air Microphone",
+      "Yeti Stereo Microphone",
+    ]);
+  });
+
   it("lists Windows microphones from dshow, new and legacy formats", async () => {
     expect(await listMicrophones("win32", { env, run: fakeRunner({ ffmpeg: { status: 1, stderr: DSHOW_NEW } }) })).toEqual([
       "Microphone Array (Realtek(R) Audio)",
@@ -503,6 +570,18 @@ describe("Linux system audio (pactl)", () => {
       }),
     );
     expect(mon).toBe("bluez_sink.AA_BB.monitor");
+  });
+
+  it("reads the pactl info fallback in the C locale, whatever the user's language", async () => {
+    // pactl translates its labels: with LANG=de_DE.UTF-8, PulseAudio prints "Standard-Ziel:" for "Default Sink:".
+    const run: Runner = async (_cmd, args, env) => {
+      if (args[0] === "get-default-sink") return { status: 1, stdout: "", stderr: "No valid command specified." };
+      const label = env?.LC_ALL === "C" ? "Default Sink" : "Standard-Ziel";
+      return { status: 0, stdout: `Server-Name: pulseaudio\n${label}: alsa_output.pci-0000_00_1f.3.analog-stereo\n`, stderr: "" };
+    };
+    expect(await defaultSinkMonitor(run, { LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8" })).toBe(
+      "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+    );
   });
 
   it("returns null from defaultSinkMonitor when pactl is missing or output is empty", async () => {
